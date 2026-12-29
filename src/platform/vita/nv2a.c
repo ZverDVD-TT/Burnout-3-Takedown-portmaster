@@ -550,6 +550,9 @@ volatile unsigned gl_ult_fase, gl_ult_a, gl_ult_b;   /* última operación GL en
 static int gl_dual; static unsigned gl_n_tri, gl_n_cpu; static uint32_t gl_cpu_sup, gl_cpu_pitch, gl_cpu_clip;
 static void cm_fotograma(void);      /* censo de órdenes (más abajo) */
 static void nat_ffl_vaciar(void);
+/* (22-dic) held scene composite (nv2a_nativo.inc, fus_*): drawn before anything else that is not the blur's own downsample */
+static int fus_pend; static void fus_soltar(void); static int fus_reducir(void);
+#define FUS_ANTES() do { if (__builtin_expect(fus_pend, 0) && !fus_reducir()) fus_soltar(); } while (0)
 static void nat_precalentar_paso(void);
 #include "nv2a_gl.inc"
 unsigned gl_frames_diag(void) { return gl_frames; }
@@ -920,6 +923,7 @@ static void dibujar_arrays_i(uint32_t inicio, uint32_t cuenta)
 /* ---------------------------------------------------------------- métodos */
 static void limpiar(uint32_t v)
 {
+    if (fus_pend) fus_soltar();
     uint32_t cx = R(0x200), cy = R(0x204), pitch = sup_pitch(), base = R(0x210) & NV_RAM, col = R(0x1D90);
     int x0 = (int)(cx & 0xFFFF), w = (int)(cx >> 16), y0 = (int)(cy & 0xFFFF), h = (int)(cy >> 16), x, y;
 #ifdef B3_R36S
@@ -1333,5 +1337,7 @@ static void nl_vaciar(void) {}      /* sin renderizador propio: no hay lotes pen
 static void mb_vaciar(void) {}
 void nv2a_mb_vaciar_ya(void) {}
 static void nat_ffl_vaciar(void) {}
+static void fus_soltar(void) {}
+static int fus_reducir(void) { return 0; }
 static void nat_precalentar_paso(void) {}
 #endif

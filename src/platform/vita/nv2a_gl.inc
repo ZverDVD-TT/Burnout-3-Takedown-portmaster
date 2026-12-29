@@ -1070,6 +1070,7 @@ void nv2a_gl_flip(void)
 }
 static void nv2a_gl_flip_i(void)
 {
+    if (fus_pend) fus_soltar();
     nat_ffl_vaciar();      /* (30-nov) lote de la transformación fija en línea pendiente */
     nat_skid_vaciar();
     if (gl_estado <= 0) return;

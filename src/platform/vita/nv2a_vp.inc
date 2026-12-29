@@ -263,6 +263,7 @@ static vpg_t *vpg_variante(uint32_t inicio, uint32_t hash, uint32_t mask, const 
 /* ---------------------------------------------------------------- fragmento: combinadores de registro del NV2A
  * Un shader Cg por configuración de combinadores (etapas, entradas/salidas, combinador final, modos de textura, prueba alfa), en caché.
  * Las constantes que cambian a menudo (C0/C1 de cada etapa y finales, color y parámetros de la niebla, referencia alfa) son uniformes. */
+#define FUS_CTL 0x40000000u      /* private bit of the combiner control word (0x1E60): merged blur downsample, see fs_gen */
 typedef struct { uint32_t ctl, stg, f0, f1, atest, fogon, ci[8], ai[8], co[8], ao[8]; } fsc_t;
 #define FSV_N 64
 #define VPP_N 256
@@ -340,6 +341,17 @@ static int fs_gen(char *s, int cap, const fsc_t *c)
     int n = 0, i, st; char A[80], B[80], C[80], D[80], e1[320], e2[320]; unsigned etapas = (unsigned)(c->ctl & 0xFu);
 #define EM(...) do { n += snprintf(s + n, (size_t)(cap - n), __VA_ARGS__); if (n >= cap - 1) return 0; } while (0)
     if (etapas > 8) etapas = 8;
+    if (c->ctl & FUS_CTL) {      /* (22-dic) blur downsample fed by the scene (tx0) and the bloom (tx1) instead of a copy of the composited screen:
+                                  * each tap is the composite's own sum (2 * (scene + bloom * c), clamped), weighted as the game's combiners do */
+        EM("float4 in vCol : COLOR0;\nfloat4 in vCol1 : COLOR1;\nfloat4 in vUv : TEXCOORD0;\nfloat4 in vUv1 : TEXCOORD1;\nfloat4 in vUv2 : TEXCOORD2;\nfloat4 in vUv3 : TEXCOORD3;\nfloat in vFog : TEXCOORD4;\n");
+        EM("float4 main(uniform sampler2D tx0 : TEXUNIT0, uniform sampler2D tx1 : TEXUNIT1, uniform float4 CK[18], uniform float4 TS[4], uniform float4 FG, uniform float4 FP) : COLOR {\n");
+        for (st = 0; st < 4; st++) EM("float2 u%d = %s.xy * TS[0].xy; if (TS[0].z > 0.5) u%d.y = 1.0 - u%d.y;\n", st, uvn[st], st, st);
+        EM("float3 b = tex2D(tx1, (u0 + u1 + u2 + u3) * 0.25).rgb * CK[8].a;\n");
+        for (st = 0; st < 4; st++) EM("float4 s%d = tex2D(tx0, u%d); s%d.rgb = saturate((s%d.rgb + b) * 2.0);\n", st, st, st, st);
+        EM("float4 m = lerp(s1, s0, CK[0].a); m = lerp(s2, m, CK[1].a); m = lerp(s3, m, CK[16].a);\n");
+        EM("return saturate(m);\n}\n");
+        return n;
+    }
     EM("float4 in vCol : COLOR0;\nfloat4 in vCol1 : COLOR1;\nfloat4 in vUv : TEXCOORD0;\nfloat4 in vUv1 : TEXCOORD1;\nfloat4 in vUv2 : TEXCOORD2;\nfloat4 in vUv3 : TEXCOORD3;\nfloat in vFog : TEXCOORD4;\n");
     EM("float4 main(");
     for (st = 0; st < 4; st++) { uint32_t pr = (c->stg >> (5 * st)) & 31u; if (pr == 1u || pr == 2u || pr == 3u) EM("uniform sampler2D tx%d : TEXUNIT%d, ", st, st); }
@@ -801,6 +813,7 @@ static int nat_ff_activa(void)
 }
 static int gpu_vp_dibujar(int modo, uint32_t inicio_v, uint32_t cuenta)
 {
+    FUS_ANTES();
     { extern uint32_t gp_vh; gp_vh = 0xB0000000u | (uint32_t)modo; }      /*DIAG*/
     uint32_t tipo[16], tam[16], paso[16], base[16], off[16], prov = 0, wpv = 0, nverts, k, i, maxidx = 0; int prim = (int)nv.prim, j, directo = 1;
     uint32_t pin = R(0x1EA0), hash, sigh = 2166136261u; vpa_t *a; vpg_t *g; unsigned long long t0; uint8_t sgk[16]; fsc_t fc; vpp_t *pp; int clip_hecho = 0; uint32_t cl_nv = 0, cl_ni = 0, cl_nin = 0;

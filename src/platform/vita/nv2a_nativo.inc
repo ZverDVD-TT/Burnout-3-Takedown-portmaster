@@ -1029,6 +1029,65 @@ static void nat_ff_inline(const uint32_t *pal, uint32_t n, uint32_t paso, uint32
     nat_up_dibujar(&r2, (const uint8_t *)pal);
 }
 void nat_ff_inline_ext(const uint32_t *pal, uint32_t n, uint32_t paso, uint32_t prim) { nat_ff_inline(pal, n, paso, prim); }
+#ifdef B3_R36S
+/* (22-dic) SPEED BLUR WITHOUT THE SCREEN COPY. The game composites scene + bloom onto the screen (76C3A05F), then reads that screen
+ * back (four taps, 929A8D0F) into a 320x240 surface and blends it over the screen. On a tile GPU that is: store the screen, copy it,
+ * load it again. Here the composite is held (its registers and vertices), the downsample computes scene + bloom itself (fs_gen,
+ * FUS_CTL), and the composite is drawn just before the next thing that is not that downsample: the screen is then drawn in one pass.
+ * A frame without blur only gets its composite a little later. B3_SIN_FUSION_BLUR=1, or fusion_blur.off (re-read every 2 s): as before */
+static uint32_t fus_r[0x2000 / 4], fus_v[256]; static struct { uint32_t n, paso, prim, pant; } fus; static unsigned fus_c[4];
+static int fus_on(void)
+{
+    static int v_ = -1, e_ = -1; static unsigned long long t_; unsigned long long a_ = sceKernelGetProcessTimeWide();
+    if (e_ < 0) e_ = getenv("B3_SIN_FUSION_BLUR") != 0;
+    if (e_) return 0;
+    if (v_ < 0 || a_ - t_ > 2000000ull) { SceIoStat st_; int o_ = v_; t_ = a_; v_ = sceIoGetstat("ux0:data/burnout3/fusion_blur.off", &st_) < 0; if (v_ != o_) boot_log("FUSION desenfoque: %s", v_ ? "SI (sin copia de pantalla)" : "no"); }
+    return v_;
+}
+/* the draw about to be made is the blur's downsample of the held screen (exact combiner configuration of the game) */
+static int fus_reducir(void)
+{
+    uint32_t t = R(0x1B00) & NV_RAM; gl_rt_t *d;
+    if (!fus_pend || t != fus.pant || (R(0x1E70) & 0xFFFFFu) != 0x8421u || (R(0x1E60) & 0xFFu) != 2u || R(0x288) != 0x110C0B00u || (R(0x304) & 1u)) return 0;
+    if ((R(0x1B40) & NV_RAM) != t || (R(0x1B80) & NV_RAM) != t || (R(0x1BC0) & NV_RAM) != t || (R(0x210) & NV_RAM) == t) return 0;
+    if (R(0xAC0) != 0x11C8C931u || R(0xAC4) != 0x11CCCA31u) return 0;
+    d = gl_rt_buscar(R(0x210) & NV_RAM); return d && d->w == 320 && d->h == 240;
+}
+static int fus_retener(const uint32_t *pal, uint32_t n, uint32_t paso, uint32_t prim)
+{
+    uint32_t p = R(0x210) & NV_RAM; gl_rt_t *a, *b;
+    if (fus_pend || RD32(0x567534) != 0x567560u || n != 4u || n * paso > sizeof fus_v || (R(0x304) & 1u) || (R(0x1E70) & 0xFFFFFu) != 0x21u || R(0xAC0) != 0xC9D120C8u || !gl_es_pantalla(p)) return 0;
+    if ((float)xb_efecto(FX_DIRECCIONAL) <= 0.f && (float)xb_efecto(FX_RADIAL) <= 0.f) return 0;
+    if (!fus_on()) return 0;
+    a = gl_rt_buscar(R(0x1B00) & NV_RAM); b = gl_rt_buscar(R(0x1B40) & NV_RAM);
+    if (!a || !b || a->cara || b->cara || a->w != 640 || a->h != 480) return 0;
+    nat_skid_vaciar(); nv2a_mb_vaciar_ya(); nat_ffl_vaciar(); bat_flush(); gl_vaciar();
+    memcpy(fus_r, nv.r, sizeof fus_r); memcpy(fus_v, pal, n * paso); fus.n = n; fus.paso = paso; fus.prim = prim; fus.pant = p;
+    fus_pend = 1; fus_c[0]++; return 1;
+}
+static void fus_soltar(void)
+{
+    static uint32_t g_[0x2000 / 4]; nat_reg_t r2; static unsigned long long t_; unsigned long long a_;
+    if (!fus_pend) return;
+    fus_pend = 0; fus_c[2]++;
+    memcpy(g_, nv.r, sizeof g_); memcpy(nv.r, fus_r, sizeof fus_r); nv_gen_est++; nv_est_sucio = 1; tex_pend = 1;
+    memset(&r2, 0, sizeof r2); r2.tipo = NAT_UP; r2.nidx = fus.n; r2.prim = fus.prim; r2.paso = fus.paso; r2.mat_tipo = 17u;
+    nat_up_dibujar(&r2, (const uint8_t *)fus_v);
+    memcpy(nv.r, g_, sizeof g_); nv_gen_est++; nv_est_sucio = 1; tex_pend = 1;
+    a_ = sceKernelGetProcessTimeWide(); if (a_ - t_ > 10000000ull) { t_ = a_; boot_log("FUSION/10s: composiciones retenidas=%u reducciones fundidas=%u dibujadas=%u", fus_c[0], fus_c[1], fus_c[2]); fus_c[0] = fus_c[1] = fus_c[2] = 0; }
+}
+/* the downsample with the scene and the bloom in units 0 and 1 and the composite's bloom constant in C1 of stage 0 */
+static void fus_dibujar(const nat_reg_t *r, const uint8_t *d)
+{
+    static const uint16_t m_[] = { 0x1B00, 0x1B04, 0x1B0C, 0x1B10, 0x1B1C, 0x1B40, 0x1B44, 0x1B48, 0x1B4C, 0x1B50, 0x1B54, 0x1B5C }; uint32_t g_[12], s_, c_, k_; int i;
+    for (i = 0; i < 12; i++) { g_[i] = R(m_[i]); R(m_[i]) = fus_r[m_[i] >> 2]; }
+    s_ = R(0x1E70); c_ = R(0x1E60); k_ = R(0xA80); R(0x1E70) = 0x21u; R(0x1E60) = c_ | FUS_CTL; R(0xA80) = fus_r[0xA60 >> 2];
+    nv_gen_est++; nv_est_sucio = 1; tex_pend = 1;
+    nat_up_dibujar(r, d); fus_c[1]++;
+    for (i = 0; i < 12; i++) R(m_[i]) = g_[i];
+    R(0x1E70) = s_; R(0x1E60) = c_; R(0xA80) = k_; nv_gen_est++; nv_est_sucio = 1; tex_pend = 1;
+}
+#endif
 /* (18-nov) variantes nativas para programas que el juego manda con vértices en línea (17 = 76C3A05F, 18 = 929A8D0F); km = constantes del programa */
 void nat_var_inline_ext(int var, const uint32_t *pal, uint32_t n, uint32_t paso, uint32_t prim, const uint16_t *km, int nk)
 {
@@ -1068,6 +1127,10 @@ void nat_var_inline_ext(int var, const uint32_t *pal, uint32_t n, uint32_t paso,
     memset(&r2, 0, sizeof r2); r2.tipo = NAT_UP; r2.nidx = n; r2.prim = prim; r2.paso = paso; r2.mat_tipo = (uint32_t)var;
     if (var == 18) { for (i = 0; i < 15; i++) nat_929_kmap[i] = (uint8_t)(i < nk ? km[i] : 0);
         { static int nl_; if (!nl_++) boot_log("NATIVO: 929A8D0F constantes K0=c%u K1=c%u", nat_929_kmap[0], nat_929_kmap[1]); } }
+#ifdef B3_R36S
+    if (var == 17 && fus_retener(pal, n, paso, prim)) return;
+    if (var == 18 && fus_pend) { fus_dibujar(&r2, (const uint8_t *)pal); return; }      /* FUS_ANTES let through only the downsample */
+#endif
     nat_up_dibujar(&r2, (const uint8_t *)pal);
 }
 static struct { int activo; unsigned gen; uint32_t paso, mat_tipo, n, cap, fmt[16]; uint8_t *v; float k2d[3][4]; float ktira[7][4]; } ffl;      /* k2d: c191, c58, c59 of a 2D batch; ktira: c112..c115, c96, c58, c59 of a skid batch */ static int ffl_en; static unsigned ffl_ap, ffl_dib;
@@ -1615,6 +1678,7 @@ void nat_te_leer(unsigned long long *o) { int i; for (i = 0; i < 6; i++) { o[i] 
 static void nativo_ejecutar_i(uint32_t num, unsigned long long q0);
 static void nativo_ejecutar(uint32_t num)
 {
+    if (fus_pend) fus_soltar();
     unsigned long long q0 = NPNOW();
     (void)nat_foto_cargar(num);
     if (q0) { unsigned long long q1 = NPNOW(); nat_te[0] += q1 - q0; nativo_ejecutar_i(num, q1); nat_te[5] += NPNOW() - q0; }

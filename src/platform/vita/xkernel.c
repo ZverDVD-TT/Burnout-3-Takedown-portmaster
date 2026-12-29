@@ -4,6 +4,14 @@
  * los argumentos del llamador llegan como uint32_t, los punteros son direcciones Xbox). Las que no están
  * implementadas caen en un tope que anota la llamada y devuelve 0 (STATUS_SUCCESS).
  */
+#ifdef B3_R36S
+#define B3_VOLCADOS_TMP (getenv("B3_VOLCADOS") != 0)      /* R36S: /tmp está en RAM: volcados de imagen periódicos solo con B3_VOLCADOS */
+#else
+#define B3_VOLCADOS_TMP 1
+#endif
+#ifdef XB_HOST
+#include <signal.h>
+#endif
 #include "decomp/tabla_fn.h"
 __attribute__((noinline)) void xb_malo_stop(void) { __asm__ volatile("" ::: "memory"); }
 #include <stdio.h>
@@ -306,7 +314,24 @@ uint32_t xk_KfRaiseIrql(uint32_t n) { uint32_t v = irql_prof ? 2u : 0u; if (xk_e
 uint32_t xk_KfLowerIrql(uint32_t n) { (void)n; if (xk_en_tick || (xk_tid_timer && xk_tid() == xk_tid_timer)) return 0; if (irql_prof > 0) irql_prof--; xk_irql_alto = irql_prof > 0; return 0; }
 #ifdef XB_HOST
 static __thread uint32_t xk_tid_local;
+#ifdef B3_R36S
+/* R36S: only the process's main thread is the game's main thread (1). Every other thread the game did not register (SDL audio, Mali,
+ * SDL hotplug) gets an id of its own and takes no part in the global lock: with the old default (1) the audio thread, running the
+ * game's stream callbacks, passed for the main thread and kept the lock between audio callbacks. */
+#include <sys/syscall.h>
+static __thread uint32_t xk_tid_extra; static volatile uint32_t xk_tid_extra_n;
+static uint32_t xk_tid(void)
+{
+    if (xk_tid_local) return xk_tid_local;
+    if ((pid_t)syscall(SYS_gettid) == getpid()) return xk_tid_local = 1u;
+    if (!xk_tid_extra) xk_tid_extra = 0x80000000u | __sync_add_and_fetch(&xk_tid_extra_n, 1u);
+    return xk_tid_extra;
+}
+#define XK_PARTICIPA() (xk_tid(), xk_tid_local != 0u)
+#else
 static uint32_t xk_tid(void) { return xk_tid_local ? xk_tid_local : 1u; }
+#define XK_PARTICIPA() 1
+#endif
 #else
 #include <psp2/kernel/threadmgr.h>
 static uint32_t xk_tid(void) { return (uint32_t)sceKernelGetThreadId(); }
@@ -373,7 +398,11 @@ uint32_t xk_NtFreeVirtualMemory(uint32_t pbase, uint32_t ptam, uint32_t tipo)
 static uint64_t us(void) { return sceKernelGetProcessTimeWide(); }
 #else
 #include <time.h>
+#ifdef B3_R36S
+static uint64_t us(void) { return sceKernelGetProcessTimeWide(); }      /* R36S: tiempo del proceso (plat.h) */
+#else
 static uint64_t us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000u + t.tv_nsec / 1000u; }
+#endif
 #endif
 uint32_t xk_KeQuerySystemTime(uint32_t p)
 {   /* (20-nov) hora real (FILETIME: 100 ns desde 1601), monótona desde el primer uso; antes era una base fija y la fecha de las partidas salía absurda */
@@ -408,7 +437,25 @@ uint32_t xk_RtlTimeToTimeFields(uint32_t pt, uint32_t pc)
     return 0;
 }
 /* KeQueryPerformanceCounter(): devuelve EDX:EAX; frecuencia 733 MHz / 1 = reloj de la CPU de la Xbox */
+#ifdef B3_R36S
+/* DIAG (R36S) B3_RELOJ_DIV=n: the game's performance counter (and rdtsc) runs n times slower than real time; tests whether a long frame (large dt) breaks physics/camera */
+uint64_t xk_us_juego(void)
+{   /* the divisor comes from B3_RELOJ_DIV or ux0:data/burnout3/reloj_div.txt (re-read every ~2 s); the clock stays continuous when it changes */
+    static uint64_t base_r, base_j, t_; static int d_ = 1, ini_; static pthread_mutex_t m_ = PTHREAD_MUTEX_INITIALIZER;
+    uint64_t r = us(), j;
+    pthread_mutex_lock(&m_);
+    if (!ini_) { const char *e_ = getenv("B3_RELOJ_DIV"); ini_ = 1; d_ = e_ ? atoi(e_) : 1; if (d_ < 1) d_ = 1; base_r = r; base_j = r; }
+    if (r - t_ > 2000000ull) { FILE *f_ = fopen("reloj_div.txt", "r"); int n_ = 0; t_ = r; if (f_) { if (fscanf(f_, "%d", &n_) != 1) n_ = 0; fclose(f_); }
+        if (n_ < 1) { const char *e_ = getenv("B3_RELOJ_DIV"); n_ = e_ ? atoi(e_) : 1; if (n_ < 1) n_ = 1; }
+        if (n_ != d_) { base_j = base_j + (r - base_r) / (uint64_t)d_; base_r = r; boot_log("RELOJ: divisor %d -> %d", d_, n_); d_ = n_; } }
+    j = base_j + (r - base_r) / (uint64_t)d_;
+    pthread_mutex_unlock(&m_);
+    return j;
+}
+uint64_t xk_KeQueryPerformanceCounter(void) { return xk_us_juego() * 733u; }
+#else
 uint64_t xk_KeQueryPerformanceCounter(void) { return us() * 733u; }
+#endif
 uint64_t xk_KeQueryPerformanceFrequency(void) { return 733333333ull; }
 
 /* ======================================================================== */
@@ -517,6 +564,26 @@ static void nt_a_host(const char *nt, char *host, size_t max)
                                 sceIoDclose(d);
                             }
                         }
+                    }
+                    if (!fin) break;
+                    p = fin + 1;
+                }
+            }
+        }
+#elif defined(B3_R36S)
+        {   /* R36S: Linux file systems are case-sensitive too (the game asks for CAR1.bgv, the disc has Car1.bgv): each component is resolved ignoring case */
+            size_t pre = strlen(DIR_DISCO); char *p = host + pre;
+            if (strncmp(host, DIR_DISCO, pre) == 0) {
+                while (*p) {
+                    char *fin = strchr(p, '/'); size_t l = fin ? (size_t)(fin - p) : strlen(p);
+                    char comp[256], dirp[1024], prueba[1024];
+                    if (l == 0 || l >= sizeof comp) break;
+                    memcpy(comp, p, l); comp[l] = 0;
+                    snprintf(dirp, sizeof dirp, "%.*s", (int)(p - host), host);
+                    snprintf(prueba, sizeof prueba, "%s%s", dirp, comp);
+                    if (access(prueba, F_OK) != 0) {
+                        DIR *d = opendir(dirp[0] ? dirp : ".");
+                        if (d) { struct dirent *de; while ((de = readdir(d)) != NULL) if (!strcasecmp(de->d_name, comp) && strlen(de->d_name) == l) { memcpy(p, de->d_name, l); break; } closedir(d); }
                     }
                     if (!fin) break;
                     p = fin + 1;
@@ -707,7 +774,13 @@ extern uint32_t xb_pila_sp;
 #include <psp2/kernel/threadmgr.h>
 #endif
 static SceUID gil = -1;
+#ifdef B3_R36S
+/* (11-dic) R36S: the game-thread diagnostics (tick watchers, yield-point histograms) are off unless diag_tick.on exists (re-read every
+ * 65536 calls, so it can be switched in a running game); sindiag.on keeps them off */
+static int sdg(void) { static int f = -1; static unsigned n_; if (f < 0 || !(++n_ & 0xFFFFu)) { SceIoStat st; int o_ = f; f = sceIoGetstat("ux0:data/burnout3/sindiag.on", &st) >= 0 || sceIoGetstat("ux0:data/burnout3/diag_tick.on", &st) < 0; if (o_ != f) boot_log("XK: diagnósticos del hilo del juego %s", f ? "apagados" : "encendidos"); } return f; }
+#else
 static int sdg(void) { static int f = -1; if (f < 0) { SceIoStat st; f = sceIoGetstat("ux0:data/burnout3/sindiag.on", &st) >= 0; } return f; }
+#endif
 void xk_tick_si_toca(void);
 void xk_gil_ceder(void);
 static uint32_t xk_tid(void);
@@ -922,6 +995,9 @@ int xk_d3d_nat_fn(uint32_t a)
     if (__builtin_expect(d3dn_estado < 0, 0)) {
         SceUID fd = sceIoOpen("ux0:data/burnout3/d3d_nativo.on", SCE_O_RDONLY, 0); char b[1024]; int r = 0;
         d3dn_estado = fd >= 0;
+#ifdef B3_R36S
+        {   SceIoStat st_; if (fd < 0 && sceIoGetstat("ux0:data/burnout3/d3d_nativo.off", &st_) < 0) d3dn_estado = 1; }      /* R36S: on by default (all 34 verified functions; d3d_nativo.off: lifted) */
+#endif
         if (fd >= 0) { r = sceIoRead(fd, b, sizeof b - 1); sceIoClose(fd); if (r < 0) r = 0; }
         b[r] = 0;
         { char *p = b; while (*p) { if (*p == '-') d3dn_excluir = 1; if ((*p >= '0' && *p <= '9') || (*p >= 'A' && *p <= 'F') || (*p >= 'a' && *p <= 'f')) { char *q; unsigned long v = strtoul(p, &q, 16); if (d3dn_n < 96) d3dn_lista[d3dn_n++] = (uint32_t)v; p = q; } else p++; } }
@@ -963,6 +1039,9 @@ static void xk_evt_volcar(void)
 static volatile int isr_activa;
 void xk_punto(void)
 {
+#ifdef B3_R36S
+    if (sdg() && !isr_activa) { xk_punto_(); return; }      /* (11-dic) without diagnostics: no spin detector, clocks, heap check or histograms */
+#endif
     { extern int xk_vigslot_on; if (__builtin_expect(xk_vigslot_on, 0)) xk_vig_slots("punto"); }
     {   /*DIAG: bucle que no avanza (XB_PUNTO repetido desde la misma dirección)*/ static uintptr_t ult_; static unsigned long rep_; uintptr_t ra_ = (uintptr_t)__builtin_return_address(0);
         if (ra_ == ult_) { if (++rep_ == 3000000UL) boot_log("SPINPUNTO ra=%lX base=%lX isr=%d tid=%X", (unsigned long)ra_, (unsigned long)(uintptr_t)xk_punto, (int)isr_activa, (unsigned)xk_tid()); } else { ult_ = ra_; rep_ = 0; } }
@@ -991,11 +1070,14 @@ void xk_punto(void)
     }
     xk_punto_(); { unsigned long long q1_ = sceKernelGetProcessTimeWide(); pu_tot_us += q1_ - q0_; pu_n++; if (xk_tid() == xk_tid_principal) { pp_tick += q1_ - q0_; pp_ult = q1_; } }
 }
-static volatile int gpu_sw_pend; void xk_servir_sw(void); static int sw_servicio_lento(void);
+static volatile int gpu_sw_pend; void xk_servir_sw(void); static int sw_servicio_lento(void); static unsigned long xk_np_rapido;
 void xk_punto_(void)
 {
     if (__builtin_expect(gpu_sw_pend, 0) && !xk_en_tick && xk_tid() == xk_tid_principal && !sw_servicio_lento()) { static volatile int en_sw_; if (!en_sw_) { en_sw_ = 1; xk_servir_sw(); en_sw_ = 0; } }      /* método por software pendiente de la GPU: se atiende ya, sin esperar al tick de 1 ms */
     uint32_t t = xk_tid(); int i;
+#ifdef B3_R36S
+    if (t == xk_tid_principal && sdg()) { xk_np_rapido++; xk_tick_si_toca(); xk_gil_ceder(); return; }      /* (11-dic) main thread without diagnostics: the tick and the hand-over only */
+#endif
     if (t == xk_tid_principal) { if (R32(0x557E24) == 5 && !fnr_on && !fnr_ult) fnr_on = 1; if (fnr_on) { static unsigned long long f0; unsigned long long ah = sceKernelGetProcessTimeWide(); if (!f0) f0 = ah; if (ah - f0 > 25000000ull) { fnr_on = 0; fnr_ult = 1; fnr_volcar(); } } }
     if (t == xk_tid_principal) {   /* UNICOS: sitios de llamada distintos de las últimas 128 entradas de función mientras la página del frontend está activa (557E24==5) */
         static uintptr_t un_a[4096]; static uint32_t un_n[4096], un_t; static int un_k, un_hecho; static unsigned long long un_t0;
@@ -1043,6 +1125,9 @@ void xk_punto_(void)
     if (i < 8) xk_trabajo[i]++;
     xk_tick_si_toca(); xk_gil_ceder();
 }
+#ifdef XB_HOST
+pthread_t xk_gil_pt;
+#endif
 volatile uint32_t gil_dueno;   /* hilo que tiene el cerrojo global (lo vuelca perro) */
 static volatile int gil_esp;      /* hilos esperando el cerrojo global: quien lo cede espera a que alguno lo tome (sin esto, el que cede lo recuperaba antes de que el otro despertara) */
 static uintptr_t ce_fn[64]; static const char *ce_nom[64]; static unsigned long long ce_us[64]; static unsigned ce_n[64];      /* causas de gil_ceder_a del principal: última función del juego entrada */
@@ -1071,6 +1156,7 @@ static unsigned gil_stream_pending(void)
 }
 static void gil_lock(void)
 {
+    if (!XK_PARTICIPA()) return;      /* (R36S) hilos ajenos al juego: sin candado */
     unsigned long long tq_ = xk_tid() == xk_tid_principal ? sceKernelGetProcessTimeWide() : 0, aq_ = tq_ ? 0 : sceKernelGetProcessTimeWide();
     const int tramos_ = aq_ && xk_stream_tid && xk_tid() == xk_stream_tid;
     if (tramos_) __atomic_store_n(&gil_aux_desde, aq_, __ATOMIC_RELEASE);
@@ -1083,6 +1169,9 @@ static void gil_lock(void)
     } else sceKernelLockMutex(gil, 1, NULL);
     if (tq_) { cn_m_gil_us += sceKernelGetProcessTimeWide() - tq_; cn_m_gil_n++; }
     gil_t_acq = sceKernelGetProcessTimeWide(); gil_dueno = xk_tid();
+#ifdef XB_HOST
+    { extern pthread_t xk_gil_pt; xk_gil_pt = pthread_self(); }      /* (R36S) el perro traza al dueño del candado */
+#endif
     if (tramos_) __atomic_store_n(&gil_aux_desde, 0ull, __ATOMIC_RELEASE);
     uint32_t *acquires = gil_dueno == xk_tid_principal ? &gil_acquires_main : &gil_acquires_aux;
     __atomic_store_n(acquires, __atomic_load_n(acquires, __ATOMIC_RELAXED) + 1,
@@ -1141,19 +1230,36 @@ int xk_mascara_rol(int rol) { (void)rol; return 0; }
 #endif
 static int gil_espera_dormida(void) { SceIoStat st_; static int a_ = -1; if (a_ < 0) a_ = sceIoGetstat("ux0:data/burnout3/gil_dormir.on", &st_) >= 0; return a_; }      /* gil_dormir.on vuelve a la espera con sueño */
 void xk_ev(int c, uint32_t v);
+/* DIAG (11-dic, B3_GILLOG): how long each game thread other than the main one holds the global lock (the main thread waits meanwhile) */
+static struct { uint32_t tid; unsigned long long us; unsigned n; } gl_aux[12]; static unsigned long long gl_tramos_us; static unsigned gl_tramos_n;
+static void gl_aux_nota(unsigned long long h)
+{
+    uint32_t t = xk_tid(); int i;
+    if (t == xk_tid_principal) return;
+    for (i = 0; i < 12; i++) { if (gl_aux[i].tid == t || !gl_aux[i].tid) { gl_aux[i].tid = t; gl_aux[i].us += h; gl_aux[i].n++; return; } }
+}
 static void gil_ceder_a(unsigned us)
 {
+    if (!XK_PARTICIPA()) { if (us) sceKernelDelayThread(us); return; }
     unsigned long long q0 = sceKernelGetProcessTimeWide(); n_dorm++; xk_donde = 142; if (xk_tid() == xk_tid_principal) xk_ev('G', us);
+    gl_aux_nota(q0 - gil_t_acq);
     { unsigned long long h = q0 - gil_t_acq; if (xk_tid() == xk_tid_principal) gil_hold_main += h; else { gil_hold_otro += h; gil_n_otro++; if (h > gil_max_otro) { gil_max_otro = h; gil_ra_max = (unsigned)(uintptr_t)__builtin_return_address(0); gil_tid_max = xk_tid(); } } }
     gil_dueno = 0; sceKernelUnlockMutex(gil, 1);
     if (xk_tid() == xk_tid_principal && gil_stream_pending()) {
         /* La CPU del juego deja libre el candado un turno real. El límite
          * evita que el render espere indefinidamente por un lector desprogramado. */
         const unsigned long long start = sceKernelGetProcessTimeWide();
+#ifdef B3_R36S
+        /* (11-dic) R36S: spin until the reader has its data in (a 200 µs sleep lasts 250-300 µs or more on Linux and the reader only needs
+         * the lock briefly: ~900 hand-overs a second cost the main thread ~40% of its time). tramos_dormir.on (re-read every ~2 s): sleep */
+        static int dormir_ = -1; static unsigned nd_; if (dormir_ < 0 || !(nd_++ & 1023u)) { SceIoStat st_; int o_ = dormir_; dormir_ = sceIoGetstat("ux0:data/burnout3/tramos_dormir.on", &st_) >= 0; if (o_ != dormir_) boot_log("XK: cesión a la carga por tramos %s", dormir_ ? "durmiendo" : "girando"); }
+        if (!dormir_) { while (gil_stream_pending() && sceKernelGetProcessTimeWide() - start < 3000ull) __asm__ volatile("yield" ::: "memory"); }
+        else
+#endif
         do {
             sceKernelDelayThread(200);
         } while (gil_stream_pending() && sceKernelGetProcessTimeWide() - start < 3000ull);
-        xk_cesion_us += sceKernelGetProcessTimeWide() - start; xk_cesion_n++;
+        xk_cesion_us += sceKernelGetProcessTimeWide() - start; xk_cesion_n++; gl_tramos_us += sceKernelGetProcessTimeWide() - start; gl_tramos_n++;
     } else if (gil_esp > 0) {
         if (xk_tid() == xk_tid_principal && !gil_espera_dormida()) {      /* el principal tiene su propio núcleo: giro activo hasta 2 ms (DelayThread(50) dura ~1 ms de verdad y se perdía ~3 ms por cesión) */
             unsigned long long t_ = sceKernelGetProcessTimeWide();
@@ -1179,6 +1285,11 @@ void xk_stream_frame_handoff(void)
 static volatile int hilos_vivos = 1;
 void xk_gil_inicio(void)
 {
+#ifdef B3_R36S
+    {   /* (11-dic) B3_PUNTO="N M": a yield point every N function entries and every M device accesses (powers of two; default 128 and 32) */
+        extern uint32_t xb_punto_m, xb_punto_mm; const char *e_ = getenv("B3_PUNTO"); unsigned a_ = 0, c_ = 0;
+        if (e_ && sscanf(e_, "%u %u", &a_, &c_) >= 1) { if (a_ >= 2 && !(a_ & (a_ - 1))) xb_punto_m = a_ - 1; if (c_ >= 2 && !(c_ & (c_ - 1))) xb_punto_mm = c_ - 1; boot_log("XK: puntos de cesión cada %u entradas / %u accesos", xb_punto_m + 1u, xb_punto_mm + 1u); } }
+#endif
     if (gil < 0) gil = sceKernelCreateMutex("xb_gil", 0, 0, NULL);
     gil_lock();
     xk_tid_principal = xk_tid();
@@ -1195,6 +1306,7 @@ static int xk_stream_tajada = -1;
 void __attribute__((no_instrument_function)) xk_gil_ceder(void)
 {
     uint32_t sp;
+    if (!XK_PARTICIPA()) return;
     if (hilos_vivos <= 1 || gil < 0) return;
     if (coop < 0) {
         const char *e = getenv("B3_COOP");
@@ -1208,6 +1320,14 @@ void __attribute__((no_instrument_function)) xk_gil_ceder(void)
         coop = e != 0; coop_us = e ? atoi(e) : 0;
 #endif
     }
+#ifdef B3_R36S
+    {   /* (11-dic) R36S: the main thread keeps the global lock for a slice of B3_COOP µs (default 2000) before handing it to a waiting
+         * game thread (it handed it over at every yield point: ~2,400 times a second, ~40% of its time spent in hand-overs); the other
+         * threads keep theirs 300 µs. coop_off.on (re-read every ~2 s): hand over at every yield point, as before */
+        static unsigned nr_; if (!(nr_++ & 0x3FFFu) && xk_tid() == xk_tid_principal) { SceIoStat st_; const char *e2_ = getenv("B3_COOP"); int o_ = coop_us;
+            coop_us = sceIoGetstat("ux0:data/burnout3/coop_off.on", &st_) >= 0 ? 0 : e2_ ? atoi(e2_) : 2000; coop = coop_us > 0;
+            if (o_ != coop_us) boot_log("XK: tajada del hilo principal %d us", coop_us); } }
+#endif
     if (gil_stream_pending() && xk_tid() == xk_tid_principal) {      /* (30-nov) una lectura de la carga terminada espera el candado: se cede ya
                                                                        * (antes solo en el Present: cada trozo de tramo esperaba ~1-3 fotogramas) */
         extern int nat_ab_func; extern volatile int nat_ab_modo; static unsigned long long ult_; unsigned long long ah_ = sceKernelGetProcessTimeWide();
@@ -1338,15 +1458,23 @@ static int esperar_hasta(int (*listo)(uint32_t), uint32_t arg, uint32_t ptimeout
     if (i < 8) xk_esp[i].activa = 0;
     return r;
 }
-#ifdef __vita__
+#if defined(__vita__) || defined(B3_R36S)
 /* Espera de un hilo auxiliar SIN el cerrojo global: antes cada sondeo (cada 200 µs) soltaba y retomaba el GIL y el hilo principal tenía que cederlo (un 16 % de su tiempo en el perfil del 1-nov).
  * Aquí se suelta el GIL una vez, se sondea el objeto sin tomarlo (lectura sin efectos) y solo se retoma cuando está señalado o vence el plazo. */
 #define ENV_ON_XK(nombre) ({ static int e_ = -1; if (e_ < 0) { SceIoStat st_; char rt_[96]; snprintf(rt_, sizeof rt_, "ux0:data/burnout3/env_%s.on", nombre); e_ = sceIoGetstat(rt_, &st_) >= 0; } e_; })      /* env_B3_ESPERALIBRE.on: activa la espera sin GIL (sin ganancia medida de fps el 1-nov, por eso opcional) */
+#ifdef B3_R36S
+/* (11-dic) R36S: on by default. A waiting game thread re-took the lock every ~200 µs to look at its event (~1,900 times a second, ~3.6 µs
+ * each) and the main thread spent ~45% of its time handing the lock over to it (waiting for it to wake up). espera_gil.on: as before */
+#define XK_ESPERA_LIBRE() ({ static int e_ = -1; if (e_ < 0) { SceIoStat st_; e_ = sceIoGetstat("ux0:data/burnout3/espera_gil.on", &st_) < 0; boot_log("XK: esperas de los hilos %s", e_ ? "sin el candado" : "con el candado"); } e_; })
+#else
+#define XK_ESPERA_LIBRE() ENV_ON_XK("B3_ESPERALIBRE")
+#endif
 static int peek_ptr(uint32_t p) { return (int)R32(p + 4) > 0; }
 static int peek_h(uint32_t h) { uint32_t o = obj_hdr(h); return o ? peek_ptr(o) : 1; }
 static long long gil_espera_libre(int (*peek)(uint32_t), uint32_t arg, long long max_us)
 {
     uint32_t sp = xb_pila_sp; unsigned long long q0 = sceKernelGetProcessTimeWide(), dt;
+    gl_aux_nota(q0 - gil_t_acq);
     { unsigned long long h = q0 - gil_t_acq; gil_hold_otro += h; gil_n_otro++; if (h > gil_max_otro) { gil_max_otro = h; gil_ra_max = (unsigned)(uintptr_t)__builtin_return_address(0); gil_tid_max = xk_tid(); } }
     gil_dueno = 0; sceKernelUnlockMutex(gil, 1);
     for (;;) { sceKernelDelayThread(200); dt = sceKernelGetProcessTimeWide() - q0; if (peek(arg) || (max_us >= 0 && (long long)dt >= max_us)) break; }
@@ -1365,8 +1493,8 @@ static int esperar_hasta_(int (*listo)(uint32_t), uint32_t arg, uint32_t ptimeou
     for (;;) {
         if (listo(arg)) return 1;
         if (limite_us >= 0 && t >= limite_us) return 0;
-#ifdef __vita__
-        if (xk_tid() != xk_tid_principal && ENV_ON_XK("B3_ESPERALIBRE")) { t += gil_espera_libre(listo == listo_ptr ? peek_ptr : peek_h, arg, limite_us >= 0 ? limite_us - t : -1); continue; }
+#if defined(__vita__) || defined(B3_R36S)
+        if (xk_tid() != xk_tid_principal && XK_ESPERA_LIBRE()) { t += gil_espera_libre(listo == listo_ptr ? peek_ptr : peek_h, arg, limite_us >= 0 ? limite_us - t : -1); continue; }
 #endif
 #if defined(__vita__) || defined(XB_HOST)
         gil_dormir_us(200);
@@ -1538,10 +1666,14 @@ int xk_flip_libre(void)
     if (a_ < 0) a_ = sceIoGetstat("ux0:data/burnout3/flip_libre.on", &st_) >= 0;
     if (off_ < 0) off_ = sceIoGetstat("ux0:data/burnout3/flip_libre.off", &st_) >= 0;
     if (off_) return 0;
+#ifdef B3_R36S
+    if (!getenv("B3_SIN_FLIP_LIBRE")) return 1;      /* (21-dic) R36S: default ON (prevents 30 fps vblank quantization; +6..+17 fps in Silver Lake town) */
+#endif
     return a_ || R32(0x567534u) == 0x567A58u;
 }
 static volatile int nv_flip_espera;      /* FLIP_STALL: la GPU espera a que el vblank cambie el búfer */
 static uint32_t nv_pos, nv_ini, nv_put_ant, nv_fin_vuelta, nv_vuelta_pend;
+static volatile uint32_t nv_vuelta_real;
 static uint32_t nv_hs_de[16], nv_hs_a[16], nv_hs_i;      /* historial de los últimos saltos de la GPU (diagnóstico de bucles) */
 #define NV_HSALTO(de_, a_) do { nv_hs_de[nv_hs_i & 15u] = (de_); nv_hs_a[nv_hs_i & 15u] = (a_); nv_hs_i++; } while (0)
 /* ---- COLA PROPIA (renderizador nativo, fase 1; cola_propia.on) ----
@@ -1557,7 +1689,12 @@ static unsigned long long hq_bytes, hq_vueltas, hq_esperas_us;
 #define NVP() (hq_on > 0 ? (void *)(hq_buf + (nv_pos % HQ_TAM)) : (void *)P(nv_pos))
 static int hq_activa(void)
 {
-    if (hq_on < 0) { SceIoStat st_; hq_on = sceIoGetstat("ux0:data/burnout3/cola_propia.on", &st_) >= 0;
+    if (hq_on < 0) { SceIoStat st_;
+#ifdef B3_R36S
+        hq_on = !getenv("B3_SIN_COLA_PROPIA") && sceIoGetstat("ux0:data/burnout3/cola_propia.off", &st_) < 0;
+#else
+        hq_on = sceIoGetstat("ux0:data/burnout3/cola_propia.on", &st_) >= 0;
+#endif
         if (hq_on) { hq_buf = (uint8_t *)memalign(64, HQ_TAM + HQ_HOLGURA); hq_mtx = sceKernelCreateMutex("xb_hq", 0, 0, NULL); if (!hq_buf || hq_mtx < 0) hq_on = 0; }
         boot_log("COLA PROPIA: %s", hq_on ? "activada (8 MB)" : "apagada"); }
     return hq_on;
@@ -1587,6 +1724,9 @@ static void hq_copiar(uint32_t a_, uint32_t len_)      /* con hq_mtx tomado */
 }
 void xk_hq_vuelta(uint32_t x)      /* fn_00351C80 acaba de escribir el salto al principio del anillo en x (antiguo cursor) */
 {
+    __sync_synchronize();
+    nv_vuelta_real = x & 0x0FFFFFFFu;
+    __sync_synchronize();
     if (hq_activa() <= 0) return;
     sceKernelLockMutex(hq_mtx, 1, NULL);
     if (hq_vpend && hq_raras++ < 20) boot_log("COLA PROPIA: dos vueltas sin Kick entre medias (x=%X anterior=%X)", x, hq_vx);
@@ -1663,6 +1803,9 @@ static void gpu_publicar_todas(void)      /* GPU ociosa y sin nada por consumir:
     fq_done = f;
 }
 /* Modo semáforo (OPT-IN: semaforo.on): el Kick no espera a la GPU; las vallas las escribe el método 0x1D70 del decodificador al alcanzarlo, como el hardware */
+#ifdef B3_R36S
+static int r36s_por_defecto(const char *off) { SceIoStat st_; char r_[96]; snprintf(r_, sizeof r_, "ux0:data/burnout3/%s.off", off); return sceIoGetstat(r_, &st_) < 0; }      /* R36S: the race switches proven on the device are defaults; <name>.off turns one off */
+#endif
 int xk_sem_modo(void) { SceIoStat st_; static int a_ = -1; if (a_ < 0) a_ = sceIoGetstat("ux0:data/burnout3/semaforo.on", &st_) >= 0; return a_; }
 void xk_servir_sw(void)      /* bucles de espera de D3D (sin puntos de cesión): el hilo principal atiende el método por software que el hilo de GPU deja pendiente */
 {
@@ -1675,11 +1818,19 @@ int xk_retraso_modo(void) { SceIoStat st_; static int a_ = -1; if (a_ < 0) a_ = 
 static unsigned long long rt_us, rt_esp; static unsigned rt_n, rt_to;
 /* Retraso por fotogramas (OPT-IN: kick_frames.on): D3DDevice_Swap hace InsertFence+Kick dos veces seguidas, así que "esperar a la valla del Kick anterior" equivale a esperar al fotograma que se acaba de enviar. Aquí cada Swap anota la última valla emitida y el Kick espera a la anotada en el Swap anterior (la GPU puede ir un fotograma por detrás). */
 uint32_t xk_f0, xk_f1, xk_f2; static int xk_frames_v = -1; static int xk_vuelo2;      /* (21-nov) xk_vuelo2: 2 fotogramas en vuelo (vuelo2.on) */
-int xk_kick_frames(void) { SceIoStat st_; if (xk_frames_v < 0) xk_frames_v = sceIoGetstat("ux0:data/burnout3/kick_frames.on", &st_) >= 0; return xk_frames_v; }
+int xk_kick_frames(void) { SceIoStat st_; if (xk_frames_v < 0) { xk_frames_v = sceIoGetstat("ux0:data/burnout3/kick_frames.on", &st_) >= 0;
+#ifdef B3_R36S
+    if (!xk_frames_v) xk_frames_v = r36s_por_defecto("kick_frames");
+#endif
+    } return xk_frames_v; }
 void xk_swap_inicio(uint32_t ultima) { xk_f2 = xk_f1; xk_f1 = xk_f0; xk_f0 = ultima; }
 
 /* BlockOnFence natural (OPT-IN: fence_natural.on): las esperas de valla de D3D (sitios 1 y 2, dentro de fn_00351B10, p. ej. en cada Swap) no vacían la cola entera: el propio bucle espera a que la GPU escriba la valla (método 0x1D70) */
-int xk_natural_modo(void) { SceIoStat st_; static int a_ = -1; if (a_ < 0) a_ = sceIoGetstat("ux0:data/burnout3/fence_natural.on", &st_) >= 0; return a_; }
+int xk_natural_modo(void) { SceIoStat st_; static int a_ = -1; if (a_ < 0) { a_ = sceIoGetstat("ux0:data/burnout3/fence_natural.on", &st_) >= 0;
+#ifdef B3_R36S
+    if (!a_) a_ = r36s_por_defecto("fence_natural");
+#endif
+    } return a_; }
 int xk_valla_activa(void) { SceIoStat st_; static int a_ = -1; if (a_ < 0) a_ = sceIoGetstat("ux0:data/burnout3/valla_diferida.on", &st_) >= 0; return a_ || xk_sem_modo() || xk_retraso_modo() || xk_natural_modo(); }
 volatile int xk_en_swap;
 int xk_gpu_ociosa(void) { extern uint8_t xb_mmio[]; return gpu_en_hilo && !nv_flip_espera && !gpu_sw_pend && nv_pos == NV_PUT(); }      /* la GPU emulada procesó todo lo enviado */
@@ -1706,7 +1857,11 @@ int xk_valla_diferida(uint32_t val, uint32_t ptr)
     }
     {   /* Swap libre (OPT-IN: swap_libre.on): el vaciado completo del Swap (sitio 0, dentro de fn_00351430) espera a la valla del Swap anterior en vez de a la cola entera (incluido el flip, que espera al vblank): el juego se solapa un fotograma con la GPU */
         extern volatile int xk_en_swap; static int lib_ = -1;
-        if (lib_ < 0) { SceIoStat st_; lib_ = sceIoGetstat("ux0:data/burnout3/swap_libre.on", &st_) >= 0; }
+        if (lib_ < 0) { SceIoStat st_; lib_ = sceIoGetstat("ux0:data/burnout3/swap_libre.on", &st_) >= 0;
+#ifdef B3_R36S
+            if (!lib_) lib_ = r36s_por_defecto("swap_libre");
+#endif
+        }
         extern volatile unsigned xk_flips;
         if (lib_ && xk_en_swap && gpu_en_hilo && xk_flips > 600u && xk_vac_sitio == 0u && ptr >= 0x10000u && ptr < 0x4000000u) {
             static uint32_t prev_s; static int tiene_s; unsigned long long t0_ = sceKernelGetProcessTimeWide(); unsigned it_ = 0; extern void xk_punto_(void);
@@ -1757,25 +1912,55 @@ static void gm_informe(void)
     b_[o_] = 0; boot_log("GPUMET/10s bloques (método:ms estimados)%s", b_); memset(gm_bus, 0, sizeof gm_bus);
 }
 extern volatile uint32_t nv_met_actual;
+static uint8_t nv_plano[2048]; static int nv_rapido_ok = -1; static unsigned long nv_redund;      /* (11-dic) decoder fast path (see nv_poll) */
+static void nv_plano_iniciar(void)
+{
+    uint32_t m;
+    for (m = 0; m < 0x2000u; m += 4u) {
+        int esp = m == 0x100u || m == 0x130u || m == 0x1FC0u || m == 0x17FCu || m == 0x1800u || m == 0x1808u || m == 0x1810u || m == 0x1818u ||
+                  (m >= 0x0B00u && m < 0x0C00u) || (m >= 0x1940u && m < 0x1980u) || (m >= 0x1880u && m < 0x1900u) || (m >= 0x1A00u && m < 0x1B00u) ||
+                  (m >= 0x1500u && m < 0x1528u) || m == 0x1E9Cu || m == 0x1EA4u || (m >= 0x0A20u && m < 0x0A30u) || (m >= 0x0AF0u && m < 0x0B00u) ||
+                  m == 0x1D70u || m == 0x1D94u || (m >= 0x1FC0u && m < 0x2000u) || m < 0x200u;
+        nv_plano[m >> 2] = (uint8_t)!esp; }
+    nv_rapido_ok = getenv("B3_SIN_RAPIDO") ? 0 : 1;
+    boot_log("NV: atajo de registros sin cambio %s", nv_rapido_ok ? "activo" : "desactivado (B3_SIN_RAPIDO)");
+}
 static void nv_poll(void)
 {
     int nv_bl_r_;
+    if (__builtin_expect(nv_rapido_ok < 0, 0)) nv_plano_iniciar();
     gm_informe();
+    {   /* (11-dic) NVCUENTA/10s in races: command words per frame and the methods with the most words (nv_hist) */
+        static unsigned long long t_; static unsigned long pal0_, red0_; static unsigned f0_; static unsigned long h0_[2048]; unsigned long long a_ = sceKernelGetProcessTimeWide();
+        if (!t_) t_ = a_;
+        if (a_ - t_ > 10000000ull) { t_ = a_;
+            if (R32(0x567534u) == 0x567560u && xk_flips != f0_) { char b_[700]; int o_ = 0, z_; unsigned fr_ = xk_flips - f0_; unsigned long d_[2048];
+                for (z_ = 0; z_ < 2048; z_++) { d_[z_] = nv_hist[z_] - h0_[z_]; }
+                for (z_ = 0; z_ < 16 && o_ < 640; z_++) { int j_, bj_ = -1; for (j_ = 0; j_ < 2048; j_++) if (d_[j_] && (bj_ < 0 || d_[j_] > d_[bj_])) bj_ = j_; if (bj_ < 0) break; o_ += snprintf(b_ + o_, 40, " %X:%lu", (unsigned)bj_ * 4u, d_[bj_] / fr_); d_[bj_] = 0; }
+                b_[o_] = 0; boot_log("NVCUENTA/10s %lu palabras/fotograma (%u fotogramas), %lu sin cambio saltadas/fotograma; por fotograma:%s", (nv_palabras - pal0_) / fr_, fr_, (nv_redund - red0_) / fr_, b_); }
+            memcpy(h0_, nv_hist, sizeof h0_); pal0_ = nv_palabras; red0_ = nv_redund; f0_ = xk_flips; } }
     extern uint8_t xb_mmio[];
     { extern void xk_vig(const char *); xk_vig("nv_poll"); }   /*DIAG*/
     { static uint32_t crtc = 0xFFFFFFFFu; uint32_t c = *(uint32_t *)(xb_mmio + 0x600800); if (c != crtc) { static int nc; crtc = c; if (nc++ < 30) boot_log("CRTC start=%X", c); } }
 #ifdef XB_HOST
     xk_vigia1("inicio de nv_poll", 0, 0);
 #endif
+    static int nv_vv_vieja = -1;
+    if (nv_vv_vieja < 0) nv_vv_vieja = getenv("B3_VUELTA_VIEJA") != 0;
+    uint32_t pb_ini_ = R32(0x35DA40u + 0x24u) & 0x0FFFFFFFu, pb_fin_ = R32(0x35DA40u + 0x28u) & 0x0FFFFFFFu;
+    if (!(pb_ini_ >= 0x100000u && pb_fin_ > pb_ini_ && pb_fin_ <= 0x4000000u)) { pb_ini_ = 0x2670000u; pb_fin_ = 0x28C0000u; }
     uint32_t put = NV_PUT(), n = 0; if (nv_ini && nv_pos != put) xk_ev('P', put);
     __sync_synchronize();     /* adquirir: las palabras del búfer hasta PUT ya son visibles */
-    /* VUELTA DE LA COLA (16-nov): si PUT retrocede, el juego volvió a escribir desde el principio; el final anterior es donde debería estar el
-     * salto al principio. Si la GPU llega ahí sin encontrarlo (leía órdenes viejas de la vuelta anterior: bloqueos con piloto IA), salta ella. */
-    if (hq_on <= 0 && nv_ini && put < nv_put_ant && nv_put_ant >= 0x10000u) { nv_fin_vuelta = nv_put_ant; nv_vuelta_pend = 1; }
+    /* VUELTA DE LA COLA (16-nov): si PUT retrocede, el juego volvió a escribir desde el principio; el salto al principio está en
+     * nv_vuelta_real (donde fn_00351C80 lo escribió tras nv_put_ant). Con B3_VUELTA_VIEJA=1 usa nv_put_ant como antes. */
+    if (hq_on <= 0 && nv_ini && put < nv_put_ant && nv_put_ant >= 0x10000u) {
+        if (nv_vv_vieja) { nv_fin_vuelta = nv_put_ant; nv_vuelta_pend = 1; }
+        else { uint32_t vr_ = nv_vuelta_real; nv_fin_vuelta = (vr_ >= nv_put_ant && vr_ <= pb_fin_) ? vr_ : pb_fin_; nv_vuelta_pend = 1; }
+    }
     nv_put_ant = put;
     if (nv_nosw_ < 0) nv_nosw_ = getenv("B3_NOSW") != 0;
     if (nv_gpu < 0) {
-#ifdef __vita__
+#if defined(__vita__) || defined(B3_R36S)      /* R36S: la GPU emulada dibuja, como en la Vita */
         nv_gpu = 1;
 #else
         nv_gpu = getenv("B3_GPU") != 0;
@@ -1805,16 +1990,18 @@ static void nv_poll(void)
         if (nv_flip_espera) break;
         if (hq_on <= 0 && nv_pos >= 0x4000000u) { nv_malas++; nv_pos = put; break; }
         { extern volatile uint32_t dg_nvpos; dg_nvpos = nv_pos; }   /*DIAG*/
-        if (hq_on <= 0 && nv_vuelta_pend && nv_pos >= nv_fin_vuelta && nv_pos > put) { uint32_t ini_ = R32(0x35DA40u + 0x24u); static unsigned nvv_; if (nvv_++ < 30) boot_log("NV VUELTA SIN SALTO pos=%X fin_anterior=%X palabra=%X put=%X inicio=%X flips=%u: salta al inicio", nv_pos, nv_fin_vuelta, R32(nv_fin_vuelta), put, ini_, xk_flips);
+        if (nv_vv_vieja && hq_on <= 0 && nv_vuelta_pend && nv_pos >= nv_fin_vuelta && nv_pos > put) { uint32_t ini_ = R32(0x35DA40u + 0x24u); static unsigned nvv_; if (nvv_++ < 30) boot_log("NV VUELTA SIN SALTO pos=%X fin_anterior=%X palabra=%X put=%X inicio=%X flips=%u: salta al inicio", nv_pos, nv_fin_vuelta, R32(nv_fin_vuelta), put, ini_, xk_flips);
             nv_vuelta_pend = 0; if (ini_ >= 0x2670000u && ini_ < 0x2880000u) { NV_HSALTO(nv_pos | 1u, ini_); nv_pos = ini_; continue; } nv_pos = put; break; }
         w = NVW(0);
         if (hq_on > 0 && ((w & 0xE0000003u) == 0x20000000u || (w & 3u) == 1u)) { nv_saltos++; nv_pos += 4; continue; }      /* cola propia: ya está en orden lineal, los saltos del anillo sobran */
         if ((w & 0xE0000003u) == 0x20000000u) {
-            {   /*DIAG*/ extern uint32_t xk_pb_base; static int nj_; uint32_t tg_ = w & 0x1FFFFFFCu; if ((tg_ < 0x2670000u || tg_ >= 0x2870000u) && nj_++ < 3) { extern uint32_t xk_hh_i; extern uint32_t xk_hh[128][2]; int q; boot_log("DIAGJUMP salto fuera del búfer de órdenes: pos=%X palabra=%X put=%X dev_cursor=%X (pb_base=%X); palabras desde pos:", nv_pos, w, put, R32(0x35DA40u), xk_pb_base); { int z; for (z = -4; z < 12; z++) boot_log("  pos%+d [%X] = %08X", z * 4, nv_pos + (uint32_t)z * 4u, R32(nv_pos + (uint32_t)z * 4u)); } boot_log("últimas órdenes consumidas:"); for (q = 40; q >= 1; q--) { uint32_t hp = xk_hh[(xk_hh_i - (uint32_t)q) & 127][0], hw = xk_hh[(xk_hh_i - (uint32_t)q) & 127][1]; boot_log("  [%X] %08X metodo=%X cuenta=%u%s", hp, hw, hw & 0x1FFCu, (hw >> 18) & 0x7FFu, (hw & 0x40000000u) ? " noinc" : ""); } } }   /*DIAG*/
-            {   uint32_t tg2_ = w & 0x1FFFFFFCu; if (tg2_ < 0x2670000u || tg2_ >= 0x2880000u) { static unsigned ns_; if (ns_++ < 30) boot_log("NV SALTO INVALIDO (viejo) pos=%X w=%X destino=%X put=%X flips=%u: se resincroniza en PUT", nv_pos, w, tg2_, put, xk_flips); nv_volcar_hist("salto viejo", nv_pos, put); nv_pos = put; break; } }      /* 16-nov: saltos basura llevaban la GPU a la dirección ~0 (bloqueo con piloto IA) */
+            {   /*DIAG*/ extern uint32_t xk_pb_base; static int nj_; uint32_t tg_ = w & 0x1FFFFFFCu; if ((tg_ < pb_ini_ || tg_ >= pb_fin_) && nj_++ < 3) { extern uint32_t xk_hh_i; extern uint32_t xk_hh[128][2]; int q; boot_log("DIAGJUMP salto fuera del búfer de órdenes: pos=%X palabra=%X put=%X dev_cursor=%X (pb_base=%X); palabras desde pos:", nv_pos, w, put, R32(0x35DA40u), xk_pb_base); { int z; for (z = -4; z < 12; z++) boot_log("  pos%+d [%X] = %08X", z * 4, nv_pos + (uint32_t)z * 4u, R32(nv_pos + (uint32_t)z * 4u)); } boot_log("últimas órdenes consumidas:"); for (q = 40; q >= 1; q--) { uint32_t hp = xk_hh[(xk_hh_i - (uint32_t)q) & 127][0], hw = xk_hh[(xk_hh_i - (uint32_t)q) & 127][1]; boot_log("  [%X] %08X metodo=%X cuenta=%u%s", hp, hw, hw & 0x1FFCu, (hw >> 18) & 0x7FFu, (hw & 0x40000000u) ? " noinc" : ""); } } }   /*DIAG*/
+            {   uint32_t tg2_ = w & 0x1FFFFFFCu; if (tg2_ < pb_ini_ || tg2_ >= pb_fin_) { static unsigned ns_; if (ns_++ < 30) boot_log("NV SALTO INVALIDO (viejo) pos=%X w=%X destino=%X put=%X flips=%u: se resincroniza en PUT", nv_pos, w, tg2_, put, xk_flips); nv_volcar_hist("salto viejo", nv_pos, put); nv_pos = put; break; } }      /* 16-nov: saltos basura llevaban la GPU a la dirección ~0 (bloqueo con piloto IA) */
             if ((w & 0x1FFFFFFCu) < nv_pos) nv_vuelta_pend = 0; NV_HSALTO(nv_pos, w & 0x1FFFFFFCu); nv_pos = w & 0x1FFFFFFCu; nv_saltos++; continue; }
-        if ((w & 3u) == 1u) { uint32_t tg3_ = w & ~3u; if (tg3_ < 0x2670000u || tg3_ >= 0x2880000u) { static unsigned ns2_; if (ns2_++ < 30) boot_log("NV SALTO INVALIDO pos=%X w=%X destino=%X put=%X flips=%u: se resincroniza en PUT", nv_pos, w, tg3_, put, xk_flips); nv_volcar_hist("salto", nv_pos, put); nv_pos = put; break; }
+        if ((w & 3u) == 1u) { uint32_t tg3_ = w & ~3u; if (tg3_ < pb_ini_ || tg3_ >= pb_fin_) { static unsigned ns2_; if (ns2_++ < 30) boot_log("NV SALTO INVALIDO pos=%X w=%X destino=%X put=%X flips=%u: se resincroniza en PUT", nv_pos, w, tg3_, put, xk_flips); nv_volcar_hist("salto", nv_pos, put); nv_pos = put; break; }
             if (tg3_ < nv_pos) nv_vuelta_pend = 0; NV_HSALTO(nv_pos, tg3_); nv_pos = tg3_; nv_saltos++; continue; }
+        if (!nv_vv_vieja && hq_on <= 0 && nv_vuelta_pend && nv_pos >= nv_fin_vuelta && nv_pos > put) { static unsigned nvv_; if (nvv_++ < 30) boot_log("NV VUELTA SIN SALTO pos=%X fin_anterior=%X palabra=%X put=%X inicio=%X flips=%u: salta al inicio", nv_pos, nv_fin_vuelta, w, put, pb_ini_, xk_flips);
+            nv_vuelta_pend = 0; if (pb_ini_ >= 0x100000u && pb_ini_ < pb_fin_) { NV_HSALTO(nv_pos | 1u, pb_ini_); nv_pos = pb_ini_; continue; } nv_pos = put; break; }
         if ((w & 3u) == 2u || (w & 3u) == 3u || w == 0x00020000u) { static unsigned nm_; if (nm_++ < 20) boot_log("NV ORDEN MALA (llamada/retorno sin soporte) pos=%X w=%X put=%X flips=%u", nv_pos, w, put, xk_flips); nv_malas++; nv_pos += 4; continue; }
         {
             uint32_t m = w & 0x1FFCu, cnt = (w >> 18) & 0x7FFu, noinc = w & 0x40000000u, k;
@@ -1859,6 +2046,11 @@ static void nv_poll(void)
             for (k = 0; k < cnt; k++) {
                 uint32_t mm = noinc ? m : m + 4 * k, val = NVW(0);
                 nv_hist[(mm >> 2) & 2047]++;
+                {   /* (11-dic) FAST PATH: a plain state register written with the value it already has changes nothing in nv2a_metodo (batch
+                     * flushes, state cache and the fixed-function batch only react to a change); Direct3D and RenderWare re-send most of the
+                     * state before every native draw. Methods with side effects of their own are never skipped. nv_rapido_off: B3_SIN_RAPIDO=1 */
+                    extern uint32_t *const nv2a_regs; extern int nv2a_dk_salta;
+                    if (nv_rapido_ok && mm < 0x2000u && nv_plano[mm >> 2] && nv2a_regs[mm >> 2] == val && !nv2a_dk_salta && nv_gpu) { nv_redund++; nv_pos += 4; continue; } }
                 if (nv_gpu) { xk_donde = 3;
                     if (__builtin_expect(xk_gp_on > 0, 0) && !((++gm_smp) & 31u)) { unsigned long long q_ = sceKernelGetProcessTimeWide(); nv2a_metodo(mm, val); gm_us[(mm >> 2) & 2047u] += (sceKernelGetProcessTimeWide() - q_) * 32u; }      /* DIAG (21-nov) muestreo 1/32 del coste por método */
                     else nv2a_metodo(mm, val);
@@ -1927,13 +2119,13 @@ static int hilo_gpu(SceSize n, void *argp)
     (void)n; (void)argp;
     gpu_tid = xk_tid();
     xk_hilo_rol("gpu", ROL_GPU);
-#ifdef __vita__
+#if defined(__vita__) || defined(B3_R36S)
     { extern void nv2a_gl_hilo_tomar(void); nv2a_gl_hilo_tomar(); }
 #endif
     for (;;) {
         uint32_t put = NV_PUT(), antes = nv_pos;
         gpu_marcas();
-#ifdef __vita__
+#if defined(__vita__) || defined(B3_R36S)
         { extern void nv2a_gl_servir(void); nv2a_gl_servir(); }
 #endif
         { static int vivo; if (!vivo && xk_flips > 900u) { vivo = 1;
@@ -1999,12 +2191,14 @@ static int gpu_hilo_arrancar(void)
         }
         /* sin fijar núcleos al juego, temporizadores ni hilos del juego: con todo fijado (0/1/2) la carga fue 4 veces más lenta; solo la GPU va al núcleo 1 y el planificador reparte el resto */
     }
+#elif defined(B3_R36S)
+    { const char *e_ = getenv("B3_GPUHILO"); if (e_ && *e_ == '0') { estado = -1; boot_log("GPU: en el hilo principal (B3_GPUHILO=0)"); return 0; } }      /* R36S: hilo de GPU por defecto, como en la Vita */
 #else
     if (!getenv("B3_GPUHILO")) { estado = -1; return 0; }
 #endif
     {   uint32_t bloque = xespacio_alloc(0x20000u, 16); SceUID id;
         if (!bloque) { estado = -1; return 0; }
-#ifdef __vita__
+#if defined(__vita__) || defined(B3_R36S)
         { extern int nv2a_gl_hilo_preparar(void); if (!nv2a_gl_hilo_preparar()) { estado = -1; boot_log("GPU: vitaGL no se pudo iniciar en el hilo principal"); return 0; } }
 #endif
         gxm_mtx = sceKernelCreateMutex("xb_gxm", 0, 0, NULL);
@@ -2267,7 +2461,7 @@ static void asegurar_hilo_temporizadores(void)
     static int hecho;
     if (hecho) return;
     hecho = 1;
-#ifdef __vita__
+#if defined(__vita__) || defined(B3_R36S)      /* R36S: como en la Vita (todo lo de GL queda en el hilo principal sin hilo de GPU) */
     tick_activo = 1; boot_log("TIMER: reloj/ISR en el hilo principal (sin hilo aparte)"); return;
 #endif
     hilos_vivos++;
@@ -2358,7 +2552,7 @@ void __attribute__((no_instrument_function)) xk_tick_si_toca(void)
          * enlaces con valores pequeños (0x28) y el juego acaba congelado recorriéndola. Cada ~1 ms se recorre; la primera rotura se anota con
          * las últimas funciones del hilo principal (anillo) para saber quién la rompió. */
         static unsigned nrot_; static uint32_t ult_ok_;
-        if (nrot_ < 6 && R32(0x41BC10) != 0) {
+        if (nrot_ < 6 && !sdg() && R32(0x41BC10) != 0) {
             uint32_t n = R32(0x41BC10), ant = 0x41BC10u; int k_ = 0, malo = 0;
             while (n != 0x41BC10u && k_++ < 600) { if (n < 0x10000u || n >= 0x4000000u || R32(n + 4) != ant) { malo = 1; break; } ant = n; n = R32(n); }
             if (malo) { char ab[600]; extern void xk_anillo_txt3(int, char *, int, int, int); ab[0] = 0; xk_anillo_txt3(0, ab, 600, 0, 40);
@@ -2375,13 +2569,13 @@ void __attribute__((no_instrument_function)) xk_tick_si_toca(void)
                 kb[o] = 0; boot_log("KDELTA (557E24 %X -> %X) %s", p557, c557, kb); for (q = 0; q < 512; q++) prev_c[q] = xk_cnt_ord[q]; }
             p557 = c557;
         }
-        for (k = 0; k < 16; k++) { uint32_t c = R32(dv[k]); if (vi && c != vv[k]) { static int nw; if (k == 11 || k >= 12 || nw++ < 400) { char rb[400]; int q, o = 0; { unsigned seen[20]; int ns = 0, j; for (q = 1; q <= 1023 && ns < 20; q++) { unsigned e = (unsigned)xb_anillos[0][(xb_ais[0] - q) & 1023u]; for (j = 0; j < ns && seen[j] != e; j++); if (j == ns) { seen[ns++] = e; o += snprintf(rb + o, 14, "%X ", e); } } } rb[o] = 0; { extern volatile unsigned xk_ui_c, xk_ui_d; boot_log("WATCH [%X] %X -> %X t=%llu ms ui=%u/%u | %s", dv[k], vv[k], c, ahora / 1000u, xk_ui_c, xk_ui_d, rb); } } } vv[k] = c; }
+        if (!sdg()) for (k = 0; k < 16; k++) { uint32_t c = R32(dv[k]); if (vi && c != vv[k]) { static int nw; if (k == 11 || k >= 12 || nw++ < 400) { char rb[400]; int q, o = 0; { unsigned seen[20]; int ns = 0, j; for (q = 1; q <= 1023 && ns < 20; q++) { unsigned e = (unsigned)xb_anillos[0][(xb_ais[0] - q) & 1023u]; for (j = 0; j < ns && seen[j] != e; j++); if (j == ns) { seen[ns++] = e; o += snprintf(rb + o, 14, "%X ", e); } } } rb[o] = 0; { extern volatile unsigned xk_ui_c, xk_ui_d; boot_log("WATCH [%X] %X -> %X t=%llu ms ui=%u/%u | %s", dv[k], vv[k], c, ahora / 1000u, xk_ui_c, xk_ui_d, rb); } } } vv[k] = c; }
         if (!sdg()) { xk_donde = 12;   /* flujo de música del menú: estado del objeto de flujo (+0x234) y puntero al reproductor (+0x258 del modo) */
             uint32_t pl = R32(0x4D43C8 + 0x258), so = (pl && pl < 0x4000000u) ? R32(pl + 0x16C) : 0, st = (so && so < 0x4000000u) ? R32(so + 0x234) : 0xFFFFFFFFu, pe = (pl && pl < 0x4000000u) ? R32(pl + 0x170) : 0xFFFFFFFFu;
             static uint32_t pst = 0xFFFFFFFEu, ppl, ppe = 0xFFFFFFFEu; if (vi && (st != pst || pl != ppl || pe != ppe)) { static int nm; if (nm++ < 120) boot_log("MUSICA player=%X stream=%X estado234=%X [pl+170]=%X t=%llu ms", pl, so, st, pe, ahora / 1000u); } pst = st; ppl = pl; ppe = pe;
         }
         vi = 1;
-        {   /*DIAG*/ static uint32_t iv[3]; static int ini; static const uint32_t ia[3] = { 0x36BC1C, 0x36BC20, 0x36BCA8 }; int q;   /* vigía de las entradas de la tabla de importaciones del núcleo usadas por el asignador (fn_001D5AC7) */
+        if (!sdg()) {   /*DIAG*/ static uint32_t iv[3]; static int ini; static const uint32_t ia[3] = { 0x36BC1C, 0x36BC20, 0x36BCA8 }; int q;   /* vigía de las entradas de la tabla de importaciones del núcleo usadas por el asignador (fn_001D5AC7) */
             for (q = 0; q < 3; q++) { uint32_t c = R32(ia[q]); if (!ini) iv[q] = c; else if (c != iv[q]) { char ab[300]; extern void xk_anillo_txt3(int, char *, int, int, int); ab[0] = 0; xk_anillo_txt3(0, ab, 300, 0, 16); boot_log("IMPORT %X cambio %X -> %X | %s", ia[q], iv[q], c, ab); iv[q] = c; } }
             {   static uint32_t pv_ = 0xFFFFFFFFu; static int np_; uint32_t c = R32(0x2020); if (pv_ == 0xFFFFFFFFu) { pv_ = c; boot_log("FS20 inicial %X", c); { extern volatile uint32_t *xb_watch_p; extern uint32_t xb_watch_v; unsigned wd_ = 0x2020; FILE *wf_ = fopen("ux0:data/burnout3/vigia_dir.txt", "r"); if (wf_) { if (fscanf(wf_, "%x", &wd_) != 1) wd_ = 0x2020; fclose(wf_); } xb_watch_v = R32(wd_); xb_watch_p = (volatile uint32_t *)xb_ptr(wd_); xk_vf_dir = wd_; boot_log("VIGILANTE armado en [%X] = %X", wd_, xb_watch_v); { SceIoStat st_ch; if (sceIoGetstat("ux0:data/burnout3/choque_traza.on", &st_ch) >= 0) { SceUID idc = sceKernelCreateThread("xb_choque", hilo_choque, 0xB0, 0x10000, 0, SCE_KERNEL_CPU_MASK_USER_0, NULL); int rc = idc < 0 ? idc : sceKernelStartThread(idc, 0, NULL); boot_log("CHOQUE hilo: crear=%X arrancar=%X", (unsigned)idc, (unsigned)rc); } } { SceIoStat st_vf; if (sceIoGetstat("ux0:data/burnout3/vigia_fino.on", &st_vf) >= 0) { SceUID idf = sceKernelCreateThread("xb_vigia_fino", hilo_vigia_fino, 0xB0, 0x10000, 0, SCE_KERNEL_CPU_MASK_USER_0, NULL); int rf = idf < 0 ? idf : sceKernelStartThread(idf, 0, NULL); boot_log("VIGIAFINO hilo: crear=%X arrancar=%X", (unsigned)idf, (unsigned)rf); } } } } else if (c != pv_ && np_++ < 12) { char ab[300]; extern void xk_anillo_txt3(int, char *, int, int, int); ab[0] = 0; xk_anillo_txt3(0, ab, 300, 0, 16); boot_log("FS20 cambio %X -> %X | %s", pv_, c, ab); boot_log("FS20 volcado 2000..2060: %X %X %X %X %X %X %X %X %X %X %X %X %X %X %X %X %X %X %X %X %X %X %X %X", R32(0x2000), R32(0x2004), R32(0x2008), R32(0x200C), R32(0x2010), R32(0x2014), R32(0x2018), R32(0x201C), R32(0x2020), R32(0x2024), R32(0x2028), R32(0x202C), R32(0x2030), R32(0x2034), R32(0x2038), R32(0x203C), R32(0x2040), R32(0x2044), R32(0x2048), R32(0x204C), R32(0x2050), R32(0x2054), R32(0x2058), R32(0x205C)); pv_ = c; } else pv_ = c; }
             {   static int nc_; uint32_t dv_ = R32(0x35FEE8), cu = dv_ ? R32(dv_) : 0x2670000u; if (nc_ < 6 && (cu < 0x2670000u || cu > 0x2880000u)) { char ab[300]; extern void xk_anillo_txt3(int, char *, int, int, int); ab[0] = 0; xk_anillo_txt3(0, ab, 300, 0, 24); boot_log("CURSOR malo dev=%X cursor=%X limite=%X | %s", dv_, cu, R32(dv_ + 4), ab); nc_++; } }
@@ -2430,7 +2624,7 @@ void __attribute__((no_instrument_function)) xk_tick_si_toca(void)
             static int hecho_h; if (!hecho_h && R32(0x567530 + 0xC)) { uint32_t e = R32(0x567530 + 0xC); int k; hecho_h = 1;
                 for (k = 0; k < 40; k++, e += 16) { uint32_t x = R32(e), y = R32(e + 4); if (!x && !y) break; boot_log("HSMTAB %08X %08X -> estado %X (vt=%X m0=%X)", x, y, R32(e + 8) + 0x567530, R32(R32(e + 8) + 0x567530), R32(R32(R32(e + 8) + 0x567530))); } }
         }
-        {   /*DIAG: cambios del modo/controlador de transición (4D4604, 4D4608, ses+240, ctrl +65/66/67/69)*/
+        if (!sdg()) {   /*DIAG: cambios del modo/controlador de transición (4D4604, 4D4608, ses+240, ctrl +65/66/67/69)*/
             static uint32_t pv[5] = {0xFFFFFFFFu, 0, 0, 0, 0}; static int nc; uint32_t v[5] = { R32(0x4D4604), R32(0x4D4608), R32(0x4D43C8 + 0x240), (uint32_t)*(uint8_t *)P(0x5502F0 + 0x65) | (uint32_t)*(uint8_t *)P(0x5502F0 + 0x66) << 8 | (uint32_t)*(uint8_t *)P(0x5502F0 + 0x67) << 16, (uint32_t)*(uint8_t *)P(0x5502F0 + 0x69) }; int q, d = 0;
             for (q = 0; q < 5; q++) if (v[q] != pv[q]) d = 1;
             if (d && nc++ < 400) { boot_log("CAMBIOCTL t=%llu 4604=%X 4608=%X ses240=%X flags656667=%06X ctrl69=%X hsm=%X", ahora / 1000u, v[0], v[1], v[2], v[3], v[4], R32(0x567534)); { extern void xk_print_ult(const char *); xk_print_ult("cambioctl"); } for (q = 0; q < 5; q++) pv[q] = v[q]; }
@@ -2464,6 +2658,16 @@ xk_donde = 25; if (xk_diag()) { perf_volcar(); } if (xk_diag()) { extern unsigne
 #endif
  boot_log("LATIDO t=%llu ms xb_cnt=%u estado=%u flips=%u | us: salida=%llu gpu=%llu isr=%llu dorm=%llu (n=%llu) esperas=%llu trabajo=[%X:%u %X:%u %X:%u] pausas_main(<0.1,<1,<2,<5,<10,<17,<50,+ms)=%u,%u,%u,%u,%u,%u,%u,%u otras=%u,%u,%u,%u,%u,%u,%u,%u", t5, (unsigned)xb_cnt_ref, (unsigned)st, xk_flips, t_salida_us, t_nv_us, t_isr_us, t_dorm_us, n_dorm, n_wait, xk_trabajo_tid[0], xk_trabajo[0], xk_trabajo_tid[1], xk_trabajo[1], xk_trabajo_tid[2], xk_trabajo[2], xk_hist_pausa[0][0], xk_hist_pausa[0][1], xk_hist_pausa[0][2], xk_hist_pausa[0][3], xk_hist_pausa[0][4], xk_hist_pausa[0][5], xk_hist_pausa[0][6], xk_hist_pausa[0][7], xk_hist_pausa[1][0], xk_hist_pausa[1][1], xk_hist_pausa[1][2], xk_hist_pausa[1][3], xk_hist_pausa[1][4], xk_hist_pausa[1][5], xk_hist_pausa[1][6], xk_hist_pausa[1][7]); } }
     }
+#ifdef B3_R36S
+    {   /* (11-dic) B3_GILLOG=1: the main thread's hand-overs of the global lock and its yield points, every 10 s */
+        static int gl_ = -1; static unsigned long long t_, c0_, cn0_, w0_, wn0_; static unsigned long p0_;
+        if (gl_ < 0) gl_ = getenv("B3_GILLOG") != 0;
+        if (gl_ && ahora - t_ > 10000000ull) { t_ = ahora; boot_log("GIL/10s principal: cede %llu ms (%llu veces), espera el candado %llu ms (%llu), puntos %lu (rápidos %lu)", (cn_m_ceder_us - c0_) / 1000ull, cn_m_ceder_n - cn0_, (cn_m_gil_us - w0_) / 1000ull, cn_m_gil_n - wn0_, (unsigned long)(pu_n + xk_np_rapido - p0_), xk_np_rapido);
+            {   char b_[600]; int o_ = 0, i_, j_; for (i_ = 0; i_ < 12 && gl_aux[i_].tid; i_++) { const char *nm_ = "?"; for (j_ = 0; j_ < 8; j_++) if (xk_hilo_k[j_].tid == gl_aux[i_].tid && xk_hilo_k[j_].nombre) nm_ = xk_hilo_k[j_].nombre;
+                    o_ += snprintf(b_ + o_, sizeof b_ - o_, " %X(ult %s):%llu ms/%u", gl_aux[i_].tid, nm_, gl_aux[i_].us / 1000ull, gl_aux[i_].n); gl_aux[i_].us = 0; gl_aux[i_].n = 0; }
+                b_[o_] = 0; boot_log("GIL/10s otros hilos con el candado:%s | cesiones a la carga por tramos %llu ms (%u)", b_, gl_tramos_us / 1000ull, gl_tramos_n); gl_tramos_us = 0; gl_tramos_n = 0; }
+            c0_ = cn_m_ceder_us; cn0_ = cn_m_ceder_n; w0_ = cn_m_gil_us; wn0_ = cn_m_gil_n; p0_ = (unsigned long)(pu_n + xk_np_rapido); xk_np_rapido = 0; p0_ = (unsigned long)pu_n; } }
+#endif
     { uint32_t sp = xb_pila_sp; xk_donde = 26; timer_cuerpo(); xk_donde = 27; xb_pila_sp = sp; }
     xk_en_tick = 0;
 }
@@ -2905,7 +3109,11 @@ uint32_t xk_ExQueryNonVolatileSetting(uint32_t idx, uint32_t ptipo, uint32_t pva
         v = pan ? 0x00010000u : 0;
         { static int c50 = -1; if (c50 < 0) { SceIoStat st5; c50 = sceIoGetstat("ux0:data/burnout3/cincuenta_hz.on", &st5) >= 0; boot_log("VIDEO: %s", c50 ? "50 Hz (cincuenta_hz.on)" : "PAL60 (60 Hz)"); } if (!c50) v |= 0x00400000u; }   /* XC_VIDEO_FLAGS bit PAL60: el juego usa paso de 1/60 s, que es el ritmo al que bloqueamos el vblank */
 #else
+#ifdef B3_R36S
+        { extern int r36s_vista_ancha(void); v = r36s_vista_ancha() ? 0x00010000u : 0; }      /* (12-dic) Settings > GRAPHICS aspect ratio */
+#else
         v = getenv("B3_WIDE") ? 0x00010000u : 0;
+#endif
         if (!getenv("B3_50HZ")) v |= 0x00400000u;
 #endif
         } break;
@@ -3376,19 +3584,21 @@ static int hilo_vigia(SceSize n, void *argp)
 #ifdef XB_HOST
         { int q; for (q = 0; q < 8; q++) if (cnt_fn[q]) boot_log("CNT %s = %lu", nombre_fn(cnt_fn[q]), cnt_n[q]); }
         { extern uint8_t xb_mmio[]; { static unsigned long prev[512]; int q; for (q = 0; q < 512; q++) { if (xk_cnt_ord[q] - prev[q] > 0) boot_log("KCALLS %s +%lu", xk_nom_ord[q], xk_cnt_ord[q] - prev[q]); prev[q] = xk_cnt_ord[q]; } }
-        { extern uint8_t xb_mmio[]; { static int fd; uint32_t cs = *(uint32_t *)(xb_mmio + 0x600800) & 0x03FFFFFFu; if (!cs) cs = xk_fb_dir; if (cs) { char nm[48]; FILE *f; snprintf(nm, 48, "/tmp/b3_scan%d.ppm", fd++); f = fopen(nm, "wb"); uint32_t y, x; if (f) { fprintf(f, "P6\n640 480\n255\n"); for (y = 0; y < 480; y++) for (x = 0; x < 640; x++) { uint32_t p = R32(cs + y * xk_fb_pitch + x * 4); fputc((p >> 16) & 255, f); fputc((p >> 8) & 255, f); fputc(p & 255, f); } fclose(f); } } }
+        { extern uint8_t xb_mmio[]; { static int fd; uint32_t cs = *(uint32_t *)(xb_mmio + 0x600800) & 0x03FFFFFFu; if (!cs) cs = xk_fb_dir; if (B3_VOLCADOS_TMP && cs) { char nm[48]; FILE *f; snprintf(nm, 48, "/tmp/b3_scan%d.ppm", fd++); f = fopen(nm, "wb"); uint32_t y, x; if (f) { fprintf(f, "P6\n640 480\n255\n"); for (y = 0; y < 480; y++) for (x = 0; x < 640; x++) { uint32_t p = R32(cs + y * xk_fb_pitch + x * 4); fputc((p >> 16) & 255, f); fputc((p >> 8) & 255, f); fputc(p & 255, f); } fclose(f); } } }
         boot_log("PADMEM start=%X A=%X conectado=%X up=%X", R32(0x4AE664 + 0x74), R32(0x4AE664 + 0x84), *(uint8_t *)P(0x4AE664 + 8), R32(0x4AE664 + 0x44));
         boot_log("CARGA estado15FD0=%X mainst=%X cola788=%X 78c=%X", R32(0x4a7560 + 0x2E1E8), R32(0x4D5778), R32(0x4AF19C + 0x788), R32(0x4AF19C + 0x78C));
         boot_log("FLUJO mov4604=%X sig4608=%X ses238=%X ses23c=%X main5778=%X 557e24=%X", R32(0x4d4604), R32(0x4d4608), R32(0x4d43c8 + 0x238), R32(0x4d43c8 + 0x23c), R32(0x4d5778), R32(0x557e24));
         boot_log("PCRTC_START=%X PVIDEO_OFFSET=%X", *(uint32_t *)(xb_mmio + 0x600800), *(uint32_t *)(xb_mmio + 0x8900)); }
         { static int seg; const char *e = getenv("B3_NVDUMP"); seg += 10; if (e && seg == atoi(e)) nv_volcar_stream(); }
         { extern void nv2a_prof_volcar(void); static int pv; if (getenv("B3_PROF") && ++pv % 3 == 0) { nv2a_prof_volcar(); boot_log("PROF flips=%u", xk_flips); } }
-        if (nv_gpu > 0) { uint32_t d, t; static int nf; char ruta[64]; nv2a_estadisticas(&d, &t); snprintf(ruta, sizeof ruta, "/tmp/b3_frame_%d.ppm", nf++ % 6); nv2a_volcar_ppm(ruta); boot_log("GPU dibujos=%u triangulos=%u -> %s", d, t, ruta); }
+        if (nv_gpu > 0 && B3_VOLCADOS_TMP) { uint32_t d, t; static int nf; char ruta[64]; nv2a_estadisticas(&d, &t); snprintf(ruta, sizeof ruta, "/tmp/b3_frame_%d.ppm", nf++ % 6); nv2a_volcar_ppm(ruta); boot_log("GPU dibujos=%u triangulos=%u -> %s", d, t, ruta); }
         { extern uint8_t xb_mmio[]; static int pv; if (pv++ == 3) { uint32_t o; for (o = 0x1000; o < 0x1000000; o += 4) { uint32_t v = *(uint32_t *)(xb_mmio + o); if (v && !(o >= 0x800000 && o < 0x810000) && o != 0x600800) boot_log("MMIO %X = %X", o, v); } } }
         boot_log("D3DDEV=%X xb_pila_sp=%X", *(uint32_t *)xb_ptr(0x35FEE8), xb_pila_sp); nv_volcar(); boot_log("NV PUT=%X GET=%X", *(uint32_t *)(xb_mmio + 0x800040), *(uint32_t *)(xb_mmio + 0x800044)); }
 #endif
 #ifdef XB_HOST
         { extern void xk_bt_principal(void); xk_bt_principal(); }
+        { extern pthread_t xk_gil_pt; uint32_t d_ = gil_dueno; boot_log("GILDUENO=%X hace %llu us esp=%d hilos=%d", (unsigned)d_, d_ ? (unsigned long long)(sceKernelGetProcessTimeWide() - gil_t_acq) : 0ull, (int)gil_esp, (int)hilos_vivos);
+          if (d_ && d_ != xk_tid_principal) { sceKernelDelayThread(200000); boot_log("TRAZA DEL DUEÑO DEL CANDADO %X (la siguiente):", (unsigned)d_); pthread_kill(xk_gil_pt, SIGUSR1); } }
 #endif
         xk_volcar_seq();                 /* vuelca también la secuencia de funciones (la proceso aunque se mate la aplicación) */
         for (i = 10; i >= 1; i--) boot_log("  fn %p %s", traza[(t + TRAZA_N - i) % TRAZA_N], nombre_fn(traza[(t + TRAZA_N - i) % TRAZA_N]));

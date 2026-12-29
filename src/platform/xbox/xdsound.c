@@ -767,6 +767,31 @@ void xds_output_stop(void)
     out_thread = -1;
 }
 int xds_output_grains(void) { return out_grains; }
+#elif defined(B3_R36S)
+/* R36S: SDL2 audio (ALSA) pulls 48 kHz stereo from the same mixer, 256 frames at a time as on the Vita */
+#include <SDL.h>
+static SDL_AudioDeviceID out_dev;
+static volatile int out_grains;
+static void out_cb(void *u, Uint8 *stream, int len)
+{
+    int16_t *o = (int16_t *)stream; int n = len / 4;
+    (void)u;
+    while (n > 0) { int k = n > 256 ? 256 : n; xds_render(o, k); o += k * 2; n -= k; out_grains++; }
+}
+int xds_output_start(void)
+{
+    SDL_AudioSpec want, have;
+    if (out_dev) return 0;
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) { fprintf(stderr, "[b3boot] audio: SDL_InitSubSystem falló: %s\n", SDL_GetError()); return -1; }
+    memset(&want, 0, sizeof want);
+    want.freq = XDS_RATE; want.format = AUDIO_S16SYS; want.channels = 2; want.samples = 1024; want.callback = out_cb;
+    out_dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+    if (!out_dev) { fprintf(stderr, "[b3boot] audio: no se pudo abrir: %s\n", SDL_GetError()); return -1; }
+    SDL_PauseAudioDevice(out_dev, 0);
+    return 0;
+}
+void xds_output_stop(void) { if (out_dev) { SDL_CloseAudioDevice(out_dev); out_dev = 0; } }
+int xds_output_grains(void) { return out_grains; }
 #else
 int xds_output_grains(void) { return 0; }
 int xds_output_start(void) { return 0; }

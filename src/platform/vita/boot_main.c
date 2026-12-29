@@ -5,6 +5,22 @@
  * El log va a ux0:data/burnout3/boot.log (se vuelca en cada línea).
  */
 #include <setjmp.h>
+#if defined(XB_HOST) && defined(__APPLE__)
+#define CX_PC(c) (c)->uc_mcontext->__ss.__pc
+#define CX_LR(c) (c)->uc_mcontext->__ss.__lr
+#define CX_SP(c) (c)->uc_mcontext->__ss.__sp
+#define CX_FP(c) (c)->uc_mcontext->__ss.__fp
+#elif defined(XB_HOST) && defined(__aarch64__)      /* Linux aarch64 (R36S) */
+#define CX_PC(c) (c)->uc_mcontext.pc
+#define CX_LR(c) (c)->uc_mcontext.regs[30]
+#define CX_SP(c) (c)->uc_mcontext.sp
+#define CX_FP(c) (c)->uc_mcontext.regs[29]
+#elif defined(XB_HOST) && defined(__arm__)      /* Linux armhf (R36S, 32-bit build) */
+#define CX_PC(c) (c)->uc_mcontext.arm_pc
+#define CX_LR(c) (c)->uc_mcontext.arm_lr
+#define CX_SP(c) (c)->uc_mcontext.arm_sp
+#define CX_FP(c) (c)->uc_mcontext.arm_fp
+#endif
 #ifdef XB_HOST
 #include <dlfcn.h>
 #endif
@@ -296,6 +312,8 @@ void xb_watch_hit(void)
     uint32_t nuevo = *xb_watch_p;
     { static int pv = -1; static uint32_t vv; if (pv < 0) { const char *e = getenv("B3_WPVAL"); pv = e != 0; if (e) vv = (uint32_t)strtoul(e, 0, 16); } if (pv && nuevo != vv) { xb_watch_v = nuevo; return; } }
     if (getenv("B3_WPNAN") && (nuevo & 0x7F800000u) != 0x7F800000u) { xb_watch_v = nuevo; return; }
+    { static int fz = -1; static uint32_t lo_, hi_; if (fz < 0) { const char *e = getenv("B3_WPFUERA"); fz = e != 0; if (e) { lo_ = (uint32_t)strtoul(e, 0, 16); { const char *g = strchr(e, '-'); hi_ = g ? (uint32_t)strtoul(g + 1, 0, 16) : 0xFFFFFFFFu; } } }      /* (R36S) B3_WPFUERA=lo-hi: solo valores fuera del rango */
+      if (fz && nuevo >= lo_ && nuevo < hi_) { xb_watch_v = nuevo; return; } }
     { static int sk = -1; if (sk < 0) { const char *e = getenv("B3_WPSKIP"); sk = e ? atoi(e) : 0; } if (hits++ >= sk && hits < sk + 8) { n = backtrace(bt, 30); fprintf(stderr, "[b3boot] VIGILANTE-EA: [%X] %X -> %X; traza:\n", xk_wp_dir, xb_watch_v, nuevo); backtrace_symbols_fd(bt, n, 2); } }
     xb_watch_v = nuevo;
 }
@@ -316,7 +334,7 @@ static void al_fallo(int sig, siginfo_t *si, void *uc)
     }
     n = backtrace(bt, 40);
     { extern uint32_t xb_ult_adapt; fprintf(stderr, "[b3boot] ultima direccion adaptada=%X\n", xb_ult_adapt); }
-    { ucontext_t *cx = (ucontext_t *)uc; { extern volatile int xk_donde; extern uint32_t xk_dpc_rut; fprintf(stderr, "[b3boot] SEÑAL xk_donde=%d dpc_rut=%X\n", xk_donde, xk_dpc_rut); } fprintf(stderr, "[b3boot] SEÑAL pc=%p lr=%p sp=%p fp=%p\n", (void *)cx->uc_mcontext->__ss.__pc, (void *)cx->uc_mcontext->__ss.__lr, (void *)cx->uc_mcontext->__ss.__sp, (void *)cx->uc_mcontext->__ss.__fp); { Dl_info di; if (dladdr((void *)cx->uc_mcontext->__ss.__pc, &di) && di.dli_sname) fprintf(stderr, "[b3boot] SEÑAL en funcion %s +%ld\n", di.dli_sname, (long)((char *)cx->uc_mcontext->__ss.__pc - (char *)di.dli_saddr)); } }
+    { ucontext_t *cx = (ucontext_t *)uc; { extern volatile int xk_donde; extern uint32_t xk_dpc_rut; fprintf(stderr, "[b3boot] SEÑAL xk_donde=%d dpc_rut=%X\n", xk_donde, xk_dpc_rut); } fprintf(stderr, "[b3boot] SEÑAL pc=%p lr=%p sp=%p fp=%p\n", (void *)CX_PC(cx), (void *)CX_LR(cx), (void *)CX_SP(cx), (void *)CX_FP(cx)); { Dl_info di; if (dladdr((void *)CX_PC(cx), &di) && di.dli_sname) fprintf(stderr, "[b3boot] SEÑAL en funcion %s +%ld\n", di.dli_sname, (long)((char *)CX_PC(cx) - (char *)di.dli_saddr)); } }
     fprintf(stderr, "[b3boot] SEÑAL %d en %p; traza:\n", sig, si->si_addr);
     backtrace_symbols_fd(bt, n, 2);
     _exit(139);
@@ -384,6 +402,9 @@ int main(void)
     }
     { extern void nv2a_gl_pre_iniciar(void); nv2a_gl_pre_iniciar(); }      /* vitaGL cuanto antes: su pantalla de bienvenida (parcheada) muestra nuestra imagen de carga desde el principio */
 #endif      /* pantalla de configuración (LiveArea: parámetro «config», o L al arrancar) */
+#ifdef B3_R36S      /* el contexto GLES se crea ya en el arranque, desde el hilo principal (en la Vita lo hace la línea de arriba) */
+    { extern void nv2a_gl_pre_iniciar(void); nv2a_gl_pre_iniciar(); }
+#endif
 #ifdef __vita__
     {   /* relojes al máximo: por defecto una aplicación corre a CPU 333 MHz / GPU 166 / bus 166 */
         extern int scePowerSetArmClockFrequency(int), scePowerSetBusClockFrequency(int), scePowerSetGpuClockFrequency(int), scePowerSetGpuXbarClockFrequency(int);
@@ -409,6 +430,10 @@ int main(void)
     { static char pila_alt[1 << 18]; stack_t ss; ss.ss_sp = pila_alt; ss.ss_size = sizeof pila_alt; ss.ss_flags = 0; sigaltstack(&ss, 0); }      /* la señal se atiende en una pila propia: un desbordamiento de pila ya no mata el proceso en silencio */
     { struct sigaction a; memset(&a, 0, sizeof a); a.sa_sigaction = al_fallo; a.sa_flags = SA_SIGINFO | SA_ONSTACK;
       hilo_principal = pthread_self(); signal(SIGUSR1, al_bt);
+#if defined(B3_R36S) && defined(__aarch64__)
+      if (getenv("B3_FZ")) { unsigned long f_; __asm__ volatile("mrs %0, fpcr" : "=r"(f_)); f_ |= (1ul << 24) | (1ul << 25); __asm__ volatile("msr fpcr, %0" :: "r"(f_)); }      /* B3_FZ: como plat_fpcr (plat.h) */
+#endif
+
       sigaction(SIGSEGV, &a, 0); sigaction(SIGBUS, &a, 0); sigaction(SIGILL, &a, 0); sigaction(SIGABRT, &a, 0); sigaction(SIGFPE, &a, 0); }
 #endif
     uint32_t entrada = 0;

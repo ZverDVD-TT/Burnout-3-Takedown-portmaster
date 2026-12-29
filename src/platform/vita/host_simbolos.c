@@ -18,7 +18,9 @@ int sceIoOpen(const char *r, int fl, int modo) { char b[512]; int f = 0; ruta_(r
 int sceIoWrite(int fd, const void *d, unsigned n) { return (int)write(fd, d, n); }
 int sceIoClose(int fd) { return close(fd); }
 unsigned long long sceKernelGetSystemTimeWide(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (unsigned long long)t.tv_sec * 1000000ull + (unsigned long long)t.tv_nsec / 1000ull; }
+#ifndef B3_R36S      /* the R36S links the real table (cobertura_tab.c) */
 const uint32_t xb_cov_dir[16384];      /* en la Vita: número de cobertura → dirección; aquí vacía (solo la usan diagnósticos) */
+#endif
 void *memalign(size_t a, size_t n) { void *p = 0; if (a < sizeof(void *)) a = sizeof(void *); return posix_memalign(&p, a, n) ? 0 : p; }
 
 /* (27-nov) banco del Mac: variables y cronómetros que solo define el código de la Vita (débiles: la Vita no compila este fichero) */

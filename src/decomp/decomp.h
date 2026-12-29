@@ -28,7 +28,7 @@
  * del juego SOLO con estas macros (nunca p[i] ni *p): así el mismo C vale para los dos casos. */
 #if defined(XB_PRUEBA)                   /* banco de pruebas: memoria del juego en + XB_PRUEBA */
 #define XB ((uintptr_t)(XB_PRUEBA))
-#elif defined(XB_EN_VITA) && defined(XB_ESTATICO) && !defined(XB_HOST)
+#elif defined(XB_EN_VITA) && defined(XB_ESTATICO) && (!defined(XB_HOST) || defined(B3_R36S))      /* R36S: the block is static there too (xb_base == xb_espacio) */
 /* bloque estático (BSS): su dirección es una constante de enlazado, el compilador no la recarga tras cada escritura (antes xb_base, variable) */
 extern uint8_t xb_espacio[];
 #define XB ((uintptr_t)xb_espacio)
@@ -65,7 +65,7 @@ extern uint32_t xb_pila_sp;
 #else
 __attribute__((weak)) uint32_t xb_pila_sp = 0x00D80000u;   /* una sola para todas las unidades enlazadas */
 #endif
-#if defined(XB_EN_VITA) && !defined(XB_PRUEBA) && !defined(XB_HOST)
+#if defined(XB_EN_VITA) && !defined(XB_PRUEBA) && (!defined(XB_HOST) || defined(B3_R36S))      /* R36S: same yield points as the Vita (no function instrumentation) */
 /* En la Vita no hay instrumentación de funciones: los puntos de cesión (reloj/ISR de la GPU emulada y cambio de hilo) se cuentan aquí, en cada
  * función con locales (todas las elevadas), y se ejecutan cada 1024 entradas. */
 extern uint32_t xb_cnt; void xk_punto(void);
@@ -88,7 +88,7 @@ extern volatile int xb_trail_on; void xb_trail(uintptr_t a) __attribute__((noinl
 #if defined(B3_COBERTURA) && defined(XB_EN_VITA) && !defined(XB_HOST) && !defined(XB_PRUEBA)
 extern uint64_t xb_cov[]; extern volatile uint64_t xb_esc_bit;
 #define XB_COV(n) (xb_cov[n] |= xb_esc_bit)
-#elif defined(XB_EN_VITA) && !defined(XB_HOST) && !defined(XB_PRUEBA)
+#elif defined(XB_EN_VITA) && (!defined(XB_HOST) || defined(B3_R36S)) && !defined(XB_PRUEBA)      /* R36S: as on the Vita (which game function is running: census, watchdog) */
 /* (17-nov) diagnóstico: número de la última función (nativa o elevada) que entró; lo usan los avisos de acceso inválido y el perro guardián */
 extern volatile uint32_t xb_fn_actual;
 /* al salir de la función (cualquier return) se restaura el número de la que la llamó: el perfil ve la función que se ejecuta de verdad */
@@ -135,7 +135,7 @@ static B3_INL float xb_u2f(uint32_t u) { union { uint32_t u; float f; } v; v.u =
  * Más allá de los 64 MB del bloque (0xFD000000+: registros de la GPU NV2A, APU, USB…) no hay RAM: los accesos
  * van a una página ficticia de 1 MB (lecturas a 0 hasta que se emule el dispositivo). */
 extern uint8_t xb_mmio[0x1100000];   /* 0xFD000000-0xFEFFFFFF: NV2A, APU, AC97, USB… (32 MB, como el mapa de la referencia) */
-#ifdef XB_HOST
+#if defined(XB_HOST) && !defined(B3_R36S)      /* Mac bench diagnostics (watch/read hooks on every access); not on the R36S */
 extern volatile uint32_t *xb_watch_p; extern uint32_t xb_watch_v; void xb_watch_hit(void);
 extern uint32_t xb_rd_lo, xb_rd_hi; void xb_rd_hit(uintptr_t a);
 #endif
@@ -149,7 +149,7 @@ static B3_INL_DE uintptr_t xb_ea(uintptr_t a)
 #ifdef B3_VIG557
     if (__builtin_expect(((a & 0x7FFFFFFFu) - 0x557E20u) < 0x10u, 0)) { void *pc_; __asm__ volatile("mov %0, pc" : "=r"(pc_)); xb_vig557(a, pc_); }
 #endif
-#ifdef XB_HOST
+#if defined(XB_HOST) && !defined(B3_R36S)
     if (__builtin_expect(xb_watch_p != 0, 0) && *xb_watch_p != xb_watch_v) xb_watch_hit();
     if (__builtin_expect(xb_rd_hi != 0, 0) && (a & 0x7FFFFFFFu) >= xb_rd_lo && (a & 0x7FFFFFFFu) < xb_rd_hi) xb_rd_hit(a);
 #endif
@@ -181,7 +181,7 @@ typedef float __attribute__((aligned(1), may_alias)) xb_f32;
 #define PTR(p, off)  FIELD(p, off, void *)
 /* Accesos a la pila simulada (base esp): siempre caen en la RAM del juego, así que no pasan por la comprobación de xb_ea (máscara, comparación y salto: ≈4 de las ≈7 instrucciones ARM por acceso). Solo en la Vita
  * (sin diagnósticos del banco del Mac); B3_EA_COMPLETO vuelve a la comprobación en todos los accesos. */
-#if defined(XB_EN_VITA) && !defined(XB_PRUEBA) && !defined(XB_HOST) && !defined(B3_EA_COMPLETO)
+#if defined(XB_EN_VITA) && !defined(XB_PRUEBA) && (!defined(XB_HOST) || defined(B3_R36S)) && !defined(B3_EA_COMPLETO)
 #define P_FIELD(p, off, T) (*(T *)(XB + (((uint32_t)(p) + (uint32_t)(off)) & 0x7FFFFFFFu)))   /* misma máscara que xb_ea (espejo 0x80000000), sin la comprobación de rango */
 #else
 #define P_FIELD(p, off, T) FIELD(p, off, T)

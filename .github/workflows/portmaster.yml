@@ -1,0 +1,80 @@
+# Builds the PortMaster zip for the R36S. It contains no game files and the build needs none.
+# Every run keeps the zip as an artifact; pushing a tag such as r36s-v1.0 also attaches it to a release.
+name: PortMaster zip
+
+on:
+  push:
+    branches: [main, r36s-port]
+    tags: ["r36s-v*"]
+    paths-ignore: ["README.md", "docs/README.vita.md", "ports/r36s/*.md", "ports/r36s/screenshots/**", "ports/r36s/handover/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portmaster-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install clang 18
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends clang-18 lld-18 llvm-18
+
+      - name: Cache the libraries
+        id: deps
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/r36s-deps
+          key: r36s-deps-${{ hashFiles('tools/r36s/fetch_deps.sh') }}
+
+      - name: Fetch and build the libraries
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: bash tools/r36s/fetch_deps.sh ~/r36s-deps
+
+      - name: Build the game program
+        run: |
+          mkdir -p build/r36s/generated
+          cp tools/r36s/generated/* build/r36s/generated/
+          B3_DEPS=~/r36s-deps python3 tools/r36s/build.py --sin-generar
+
+      - name: Build the ISO installer
+        run: B3_SYSROOT=~/r36s-deps/sysroot bash tools/r36s/build_installer.sh build/r36s/xiso_install.aarch64
+
+      - name: Make the zip
+        run: |
+          python3 tools/r36s/package.py --game build/r36s/burnout3.aarch64 --installer build/r36s/xiso_install.aarch64 \
+            --vulkan-driver ~/r36s-deps/malisx2/libvulkan_malisx2.so --out dist
+          sha256sum dist/burnout3takedown.zip | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: burnout3takedown
+          path: dist/burnout3takedown.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/r36s-v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: burnout3takedown
+      - name: Attach the zip to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" burnout3takedown.zip -R "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" \
+            --notes "PortMaster zip for the R36S. No game files: you need your own PAL Xbox disc image (Europe, En/Es/Nl/Sv)."

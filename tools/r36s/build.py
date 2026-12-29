@@ -14,12 +14,14 @@ default.xbe in assets_extracted/xbox/, as for the Vita build.
 Usage: build.py [-j N] [--limpiar] [--solo-compilar] [--sin-generar] [--salida DIR]
   --solo-compilar  compile every source without generating or linking (checks the code without default.xbe)
   --sin-generar    use the files already in DIR/generated (made by tools/decomp/gen_faltan.py, which needs unicorn and capstone)
-Environment: B3_SYSROOT, B3_CLANG (clang-18), B3_OPT (-O2)"""
+Without default.xbe: copy tools/r36s/generated/* into DIR/generated and use --sin-generar (what the GitHub pipeline does).
+Environment: B3_DEPS (folder made by tools/r36s/fetch_deps.sh, default ~/bo3vita-r36s), B3_SYSROOT, B3_CLANG (clang-18), B3_OPT (-O2)"""
 import concurrent.futures, glob, os, re, subprocess, sys
 
 R = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DEPS = os.environ.get("B3_DEPS", os.path.expanduser("~/bo3vita-r36s"))      # made by tools/r36s/fetch_deps.sh
 ARMHF = os.environ.get("B3_ARCH") == "armhf"      # B3_ARCH=armhf: 32-bit ARM build (like the Vita), sysroot ~/bo3vita-r36s/sysroot32 -> burnout3.armhf
-SYSROOT = os.environ.get("B3_SYSROOT", os.path.expanduser("~/bo3vita-r36s/sysroot32" if ARMHF else "~/bo3vita-r36s/sysroot"))
+SYSROOT = os.environ.get("B3_SYSROOT", os.path.join(DEPS, "sysroot32" if ARMHF else "sysroot"))
 CLANG = os.environ.get("B3_CLANG", "clang-18")
 OPT = os.environ.get("B3_OPT", "-O2")
 SALIDA = sys.argv[sys.argv.index("--salida") + 1] if "--salida" in sys.argv else os.path.join(R, "build", "r36s")
@@ -56,11 +58,12 @@ fuentes = [os.path.join(V, x) for x in ("boot_main.c", "xkernel.c", "boot_prep.c
 fuentes += [os.path.join(V, x) for x in ("boot_adapt_this.c", "boot_opciones.c", "boot_config_ui.c", "parches_tab.c", "nativo.c", "host_simbolos.c", "col_tri.c", "menu_depura.c", "cobertura_tab.c")]
 fuentes += [os.path.join(R, "src/platform/r36s", x) for x in ("vgl_gles.c", "r36s_plat.c", "glhilo.c")]
 # Vulkan backend (B3_VULKAN=1 at run time): vkgl.c + glslang (GLSL -> SPIR-V), MaliSX2 loaded from the port's vulkan/ folder
-GLSLANG = os.environ.get("B3_GLSLANG", os.path.expanduser("~/bo3vita-r36s/glslang"))
-VKH = os.path.join(R, "third_party/vulkan-headers/include")
+GLSLANG = os.environ.get("B3_GLSLANG", os.path.join(DEPS, "glslang"))
+VKH = os.path.join(DEPS, "vulkan-headers/include")
+if not os.path.isdir(VKH): VKH = os.path.join(R, "third_party/vulkan-headers/include")
 fuentes += [os.path.join(R, "src/platform/r36s", x) for x in ("vkgl.c", "vk_glsl.cpp")]
 fuentes += [f for f in glob.glob(os.path.join(V, "boot_shims*.c")) if not f.endswith("boot_shims_ventana.c")] + glob.glob(os.path.join(V, "boot_lift/fn_*.c"))
-FFMPEG = os.environ.get("B3_FFMPEG", os.path.expanduser("~/bo3vita-r36s/ffmpeg-r36s"))      # minimal static FFmpeg (WMA v2 + ASF): music and DJ (third_party/ffmpeg-9.0.2, scripts like compilar_ffmpeg_wma.sh)
+FFMPEG = os.environ.get("B3_FFMPEG", os.path.join(DEPS, "ffmpeg-r36s"))      # minimal static FFmpeg (WMA v2 + ASF): music and DJ (third_party/ffmpeg-9.0.2, scripts like compilar_ffmpeg_wma.sh)
 fuentes += [os.path.join(R, "src/platform/xbox/xespacio.c"), os.path.join(R, "src/platform/xbox/xdsound.c"), os.path.join(R, "src/platform/xbox/xwma.c")] + glob.glob(os.path.join(R, "src/decomp/sin_modulo/*.c")) + glob.glob(os.path.join(R, "src/decomp/d3d_nat/*.c"))
 fuentes += glob.glob(os.path.join(V, "caliente/*.c"))
 CALIENTE = set(l.strip() for l in open(os.path.join(R, "docs/decomp/caliente.txt")) if l.strip())

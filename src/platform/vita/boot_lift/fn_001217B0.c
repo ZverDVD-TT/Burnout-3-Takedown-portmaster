@@ -1,4 +1,5 @@
-// @difftest args=eax:u32,ecx:ptr ret=void calls=fn_00125FF0:ecx zonas=16 cases=1500 min=150 finitos=1
+// @difftest args=ecx:ptr ret=void calls=fn_00125FF0:ecx zonas=16 cases=1500 min=150 finitos=1
+/* NAME (en): Vehicle_ResetIfCrashed */
 /* 0x001217B0 — elevado automáticamente de 16 bytes de x86 (tools/decomp/lift.py). Sin nombres ni estructuras: a nivel de registro. */
 #include "decomp/decomp.h"
 #include "decomp/lift.h"
@@ -7,11 +8,12 @@
 extern void fn_00125FF0(void);
 typedef void (*lfs_void_u)(uint32_t);
 
-void fn_001217B0(uint32_t eax, uint32_t ecx)
+void fn_001217B0(uint32_t ecx)
 {
     XB_COV(3120);
     uint32_t sp0 = xb_pila_sp;
     uint32_t lf_base = xb_local(64), esp;
+    uint32_t eax = 0;
     LF fl = {0, 0, 0, 0, 0};
     esp = lf_base + 64 - 4;
     P_U32(esp, 0) = 0;

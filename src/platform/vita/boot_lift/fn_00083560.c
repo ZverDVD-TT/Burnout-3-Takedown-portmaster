@@ -1,3 +1,4 @@
+/* NAME (en): ControllerOptions_HandleInput */
 /* 0x00083560 — elevado automáticamente de 635 bytes de x86 (tools/decomp/lift.py). Sin nombres ni estructuras: a nivel de registro. */
 #include "decomp/decomp.h"
 #include "decomp/lift.h"

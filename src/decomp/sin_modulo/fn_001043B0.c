@@ -74,7 +74,11 @@ void fn_001043B0_impl(uint32_t m, uint32_t a, uint32_t b, uint32_t c, uint32_t d
 
 #if defined(XB_HOST) && !defined(__arm__)
 /* en el Mac (arm64/x86-64) el salto en ensamblador de la Vita no existe: una envoltura con el 7.º argumento (EDI) explícito */
+#ifdef __APPLE__
 void host_fn_001043B0(uint32_t m, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, uint32_t r) __asm__("_fn_001043B0");
+#else      /* ELF (Linux, R36S): el símbolo no lleva guion bajo */
+void host_fn_001043B0(uint32_t m, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, uint32_t r) __asm__("fn_001043B0");
+#endif
 void host_fn_001043B0(uint32_t m, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, uint32_t r) { fn_001043B0_impl(m, a, b, c, d, e, r); }
 #else
 __asm__(

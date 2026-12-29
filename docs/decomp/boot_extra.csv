@@ -2939,3 +2939,4 @@ direccion,tamano,nota
 0x0002D9F0,244,Método de tabla virtual de modo de juego (.rdata 0x399000-0x39B000) nunca elevado; barrido tras la Eliminatoria de World Tour (3-dic)
 0x0002DAF0,189,Método de tabla virtual de modo de juego (.rdata 0x399000-0x39B000) nunca elevado; barrido tras la Eliminatoria de World Tour (3-dic)
 0x00167F20,5,Método de tabla virtual de modo de juego (.rdata 0x399000-0x39B000) nunca elevado; barrido tras la Eliminatoria de World Tour (3-dic)
+0x001B39B0,9,puntero a función desde fn_001FD240 (R36S: FALTA en el perfil nuevo; 9-dic)

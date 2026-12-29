@@ -1,3 +1,4 @@
+/* NAME (en): SettingsMenu_HandleInput */
 /* 0x000855A0 — elevado automáticamente de 386 bytes de x86 (tools/decomp/lift.py). Sin nombres ni estructuras: a nivel de registro. */
 #include "decomp/decomp.h"
 #include "decomp/lift.h"

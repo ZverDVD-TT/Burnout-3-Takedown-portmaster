@@ -38,3 +38,8 @@ __pycache__/
 build.nosync/
 
 vitadb_issue.md
+
+# R36S: built or downloaded by the pipeline (.github/workflows/portmaster.yml), never committed
+ports/r36s/package/**/*.aarch64
+ports/r36s/package/**/*.so
+burnout3takedown.zip

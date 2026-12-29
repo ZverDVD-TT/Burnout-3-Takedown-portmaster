@@ -1,4 +1,5 @@
 // @difftest args=s0:idx8,s1:u32,s2:idx8,s3:u32 ret=void globales=D_0055AF88:idx4 calls=fn_000147A0:s0,s1,s2,edi:pop|fn_00085460:eax
+/* NAME (en): SettingsMenu_OnEvent */
 /* 0x000698D0 — despachador de eventos: con a = 3 llama a fn_00085460(0x0055AF84);
  * con a = 5 y c = 0 consulta el selector en 0x0055AF88 y pasa la máquina 0x00567530
  * al estado (0x65853C68, 0x94413FC1) con x = 0 si es 3, o a (0x65857D40, 0x94413FC1)
@@ -15,6 +16,9 @@ void fn_000698D0(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
     } else if (a == 5) {
         if (c == 0) {
             uint32_t s = U16(0x0055AF88, 0);
+#ifdef B3_R36S
+            if (s == 4) { fn_000147A0(0x00567530, 0x65857D40u, 0x94413FC1u, 5); return; }      /* (11-dic) GRAPHICS: the sub-page state, page 5 */
+#endif
             if (s == 3) {
                 fn_000147A0(0x00567530, 0x65853C68u, 0x94413FC1u, 0);
             } else {

@@ -1,4 +1,5 @@
 // @difftest args=ecx:ptr,s0:idx8,s1:u32,s2:idx8,s3:idx8 ret=void calls=fn_000147A0:s0,s1,s2,edi:pop|fn_00020960:edi|fn_00020900:eax|fn_000832B0:eax,s0:pop
+/* NAME (en): SettingsSubPage_OnEvent */
 /* 0x00069660 — despachador de eventos / configuración de perfil: con a = 3 actualiza la bandera
  * +0x58 según c == 0x005675C0 (si coincide, activa D_0055963E), restaura las opciones del perfil
  * (+0x18..+0x57) desde D_004AE560 y según d activa el perfil en D_0055A34C (d = 1) o D_0055BA10 (d = 3)
@@ -24,6 +25,9 @@ void fn_00069660(uint32_t o, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
         /* (20-nov) corregido contra el x86 (0x6978D): d = 0 → fn_00085110 (EAX = 0x55B004); d = 1 → fn_00082BE0 (EBX = 0x55AFAC, la
          * bandera +0x58 en la pila); d = 3 → fn_000832B0 (EAX = 0x55BA10). La versión anterior no hacía nada con d = 0 y con d = 1
          * abría 0x55A34C con fn_000832B0. */
+#ifdef B3_R36S
+        if (d == 5) { extern void r36s_graficos_entrar(void); extern uint32_t fn_00085110(uint32_t eax); r36s_graficos_entrar(); (void)fn_00085110(0x0055B004u); return; }      /* (11-dic) GRAPHICS: the Gameplay page object with its rows */
+#endif
         if (d == 0) {
             extern uint32_t fn_00085110(uint32_t eax);
             (void)fn_00085110(0x0055B004u);
@@ -34,6 +38,9 @@ void fn_00069660(uint32_t o, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
             fn_000832B0(0x0055BA10, U8(o, 0x58));
         }
     } else if (a == 5) {
+#ifdef B3_R36S
+        { extern void r36s_graficos_salir(int); if (c == 1 || c == 3) r36s_graficos_salir(c == 1); }      /* (11-dic) GRAPHICS: confirm (c = 1; the pages edit live) keeps, cancel (c = 3: the copy taken on entry goes back) undoes */
+#endif
         switch (c) {
         case 1:
             if (U8(o, 0x58)) {

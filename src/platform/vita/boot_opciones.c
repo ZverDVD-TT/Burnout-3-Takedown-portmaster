@@ -24,6 +24,9 @@ static void cargar(void)
     { SceIoStat st; if (sceIoGetstat("ux0:data/burnout3/race_clock.on", &st) >= 0) op.race_clock = 1; }      /* compatibilidad: el fichero vacío sigue funcionando */
 #else
     { FILE *f = fopen("config.ini", "rb"); if (f) { n = (int)fread(buf, 1, sizeof buf - 1, f); fclose(f); } }
+#ifdef B3_R36S
+    { FILE *f = fopen("race_clock.off", "rb"); if (f) fclose(f); else op.race_clock = 1; }      /* R36S: races follow the real clock by default (below 60 fps they ran in slow motion); gamedata/race_clock.off turns it off */
+#endif
 #endif
     if (n < 0) n = 0;
     buf[n] = 0;
@@ -66,6 +69,60 @@ void xb_calidad_aplicar(unsigned i, float valor)
     else if (i >= 4) __atomic_store_n(&opciones_gpu[i - 4], (int)valor, __ATOMIC_RELAXED);
     else *controles[i] = valor;
     boot_log("CALIDAD ajuste=%u valor=%.2f", i, valor);
+}
+/* (20-dic) Runtime presets for Settings > GRAPHICS (R36S/PortMaster). Defaults keep original Xbox values. */
+void xb_graf_set_blur(int on)
+{
+    o();
+    op.blur = on ? 1.f : 0.f;
+    __atomic_store_n(&efectos[FX_DIRECCIONAL], on ? 1 : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&efectos[FX_RADIAL], on ? 1 : 0, __ATOMIC_RELAXED);
+}
+void xb_graf_set_bloom(int lv)
+{
+    o();
+    op.bloom = (lv >= 2) ? 0.f : 1.f;
+    __atomic_store_n(&opciones_gpu[2], (lv >= 1) ? 2 : 1, __ATOMIC_RELAXED);
+}
+void xb_graf_set_reflejos(int lv)
+{
+    o();
+    __atomic_store_n(&opciones_gpu[0], lv <= 0 ? 128 : (lv == 1 ? 64 : 0), __ATOMIC_RELAXED);
+}
+void xb_graf_set_detalle(int lv)
+{
+    o();
+    if (lv <= 0) {
+        op.vehicle = 1.f; op.scenery = 1.f;
+        __atomic_store_n(&efectos[FX_MODELO], 3, __ATOMIC_RELAXED);
+        __atomic_store_n(&efectos[FX_SOMBRAS], 100, __ATOMIC_RELAXED);
+        __atomic_store_n(&efectos[FX_TIRAS], 100, __ATOMIC_RELAXED);
+        __atomic_store_n(&efectos[FX_RUEDA], 100, __ATOMIC_RELAXED);
+        __atomic_store_n(&efectos[FX_FRAGMENTOS], 100, __ATOMIC_RELAXED);
+        __atomic_store_n(&efectos[FX_ESCAPE], 1, __ATOMIC_RELAXED);
+        __atomic_store_n(&efectos[FX_CORONA], 1, __ATOMIC_RELAXED);
+        __atomic_store_n(&efectos[FX_CRISTAL], 1, __ATOMIC_RELAXED);
+    } else if (lv == 1) {
+        op.vehicle = 0.65f; op.scenery = 0.65f;
+        __atomic_store_n(&efectos[FX_MODELO], 3, __ATOMIC_RELAXED);
+        __atomic_store_n(&efectos[FX_SOMBRAS], 60, __ATOMIC_RELAXED);
+        __atomic_store_n(&efectos[FX_TIRAS], 50, __ATOMIC_RELAXED);
+        __atomic_store_n(&efectos[FX_RUEDA], 50, __ATOMIC_RELAXED);
+        __atomic_store_n(&efectos[FX_FRAGMENTOS], 50, __ATOMIC_RELAXED);
+        __atomic_store_n(&efectos[FX_ESCAPE], 1, __ATOMIC_RELAXED);
+        __atomic_store_n(&efectos[FX_CORONA], 1, __ATOMIC_RELAXED);
+        __atomic_store_n(&efectos[FX_CRISTAL], 1, __ATOMIC_RELAXED);
+    } else {
+        op.vehicle = 0.40f; op.scenery = 0.45f;
+        __atomic_store_n(&efectos[FX_MODELO], 2, __ATOMIC_RELAXED);
+        __atomic_store_n(&efectos[FX_SOMBRAS], 20, __ATOMIC_RELAXED);
+        __atomic_store_n(&efectos[FX_TIRAS], 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&efectos[FX_RUEDA], 25, __ATOMIC_RELAXED);
+        __atomic_store_n(&efectos[FX_FRAGMENTOS], 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&efectos[FX_ESCAPE], 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&efectos[FX_CORONA], 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&efectos[FX_CRISTAL], 0, __ATOMIC_RELAXED);
+    }
 }
 int xb_race_clock(void) { return o()->race_clock; }
 /* reglas por sitio (tools/decomp/aplicar_parches.py genera los id): ver REGLAS en la herramienta */

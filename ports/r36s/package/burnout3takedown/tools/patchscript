@@ -1,0 +1,9 @@
+#!/bin/bash
+# First run: installs the game's files from the player's disc image (B3_ISO) into gamedata.
+# PortMaster's patcher runs this and shows its output; install.txt keeps a copy.
+set -o pipefail
+cd "$GAMEDIR" || exit 1
+{
+  echo "Disc image: $(basename "$B3_ISO")"
+  "./tools/xiso_install.${DEVICE_ARCH}" "$B3_ISO" "$GAMEDIR/gamedata" 2>&1 || { echo "Patching process failed!"; exit 1; }
+} | tee "$GAMEDIR/install.txt"

@@ -1,0 +1,5 @@
+# These run on Linux: LF on every checkout
+*.sh text eol=lf
+ports/r36s/package/burnout3takedown/tools/patchscript text eol=lf
+tools/r36s/*.py text eol=lf
+tools/r36s/generated/* text eol=lf

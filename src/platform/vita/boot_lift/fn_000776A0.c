@@ -27,6 +27,9 @@ uint32_t fn_000776A0(uint32_t eax, uint32_t ecx)
 L_776A0: ;
     /* 776A0: mov dword ptr [ecx + 0x2e18c], eax */
     U32((ecx + 0x2E18Cu), 0) = (uint32_t)(eax);
+#ifdef B3_R36S
+    const uint32_t r36s_hdr_ = eax;      /* (11-dic) the text table: renamed rows of Settings > Controllers once relocated */
+#endif
     /* 776A6: mov edx, dword ptr [eax + 0xc] */
     edx = U32((eax + 0xCu), 0);
     /* 776A9: mov ecx, dword ptr [eax + 8] */
@@ -77,6 +80,9 @@ L_776D2: ;
     /* 776D4: ret  */
     goto Lret;
 Lret:
+#ifdef B3_R36S
+    { extern void r36s_textos_mando(uint32_t); r36s_textos_mando(r36s_hdr_); }
+#endif
     xb_local_fin(sp0);
     (void)esp;
     return eax;

@@ -284,3 +284,20 @@ dir,nombre_propuesto,descripcion,capa,confianza
 0x001CA860,CB3SoundBank__ProcessState,"Máquina de estados para la carga, verificación y streaming asíncrono de un banco de sonido.",audio,alta
 0x001CAB50,CB3AudioVoice__Init,"Inicializa los parámetros básicos de reproducción, volumen y envolvente de una voz o canal de audio.",audio,alta
 0x001CB690,CB3AudioVoice__Update,"Actualiza el estado de reproducción, desvanecimiento y parada de una voz de audio activa.",audio,alta
+0x00063D80,FrontendRoot_InitPageVtables,"Sets the vtables of the frontend root object and its 90 embedded menu page objects (tables 0x3AC1A4..0x3AC4B8).",juego,alta
+0x00069660,SettingsSubPage_OnEvent,"Settings sub-page state: on enter (a=3) copies the profile and opens page d (0 Gameplay at 0x55B004, 1 Audio at 0x55AFAC, 3 Controllers at 0x55BA10); on leave (a=5) cancel (c=1) or confirm (c=3, writes the profile back).",juego,alta
+0x00085460,SettingsMenu_Init,"Builds the Settings list page (0x55AF84): selection +4, count +6, items {text, 2 flags} from +8 (GAMEPLAY, AUDIO, CONTROLLERS, EA GAMES TRAX), list widget via MenuList_Build.",juego,alta
+0x000855A0,SettingsMenu_HandleInput,"Settings list input: up/down within the count, confirm and back start the page transition.",juego,alta
+0x00085110,GameplayOptions_Init,"Builds the Gameplay options page (0x55B004): two rows of 0x14 bytes {label, value, option text-id table, option count, type} (TAKEDOWN CAMERA, CRASH MODE IMPACT TIME) and their values from the profile.",juego,alta
+0x00085280,GameplayOptions_HandleInput,"Gameplay options input: left/right flips the selected row's profile byte (0x4AE59B / 0x4AE59C) and refreshes its value text.",juego,alta
+0x00083560,ControllerOptions_HandleInput,"Controllers page input: left/right flips the vibration byte of the selected pad row (profile +0x2C..+0x2F) and pulses the pad.",juego,alta
+0x000837E0,ControllerOptions_OnExit,"Controllers page exit: clears 0x55963E unless the page flag +0x5C is set.",juego,media
+0x000832B0,ControllerOptions_ApplyVibration,"Applies the profile's per-pad vibration switches to the connected pads.",juego,media
+0x000EF570,OptionList_Build,"Builds the option-row widget (0x550E8C) from a page's rows.",juego,media
+0x000F10B0,OptionList_SetRowValue,"Sets the shown value of option row ECX of widget EDX to option k (its text = text table[row table[k]]).",juego,alta
+0x000F12A0,MenuList_Build,"Builds a vertical text-list widget from a {selection, count} pair and an item array.",juego,media
+0x00081EA0,StatsPage_GetValueText,"Formats the value text of statistic id ECX (numbers, or text ids through table 0x3EB318).",juego,media
+0x00082580,StatsPage_BuildRows,"Fills five statistic rows (labels through the enum->text table 0x3EB318, values with StatsPage_GetValueText).",juego,media
+0x001217B0,Vehicle_ResetIfCrashed,"Virtual method +0xC: checks damage flag +0x210 and tail-calls Vehicle_ResetAfterCrash (fn_00125FF0).",juego,alta
+0x00125FF0,Vehicle_ResetAfterCrash,"Resets vehicle damage/deformation buffers (+0x220 via fn_00123020) and wheel/part state after a crash.",juego,alta
+0x0010A210,Vehicle_ClearDamageState,"Clears vehicle crash/damage state flags (+0x150..+0x1BF, +0x20E, +0x210, +0x218=0xFF).",juego,alta

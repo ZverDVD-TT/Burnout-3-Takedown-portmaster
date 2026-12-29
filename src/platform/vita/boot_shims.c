@@ -39,7 +39,12 @@ uint32_t fn_002442B9(uint32_t nuevo, uint32_t mascara)
 uint64_t xb_rdtsc(void) { return (uint64_t)sceKernelGetProcessTimeWide() * 733u; }
 #else
 #include <time.h>
+#ifdef B3_R36S
+extern uint64_t xk_us_juego(void);
+uint64_t xb_rdtsc(void) { return xk_us_juego() * 733u; }      /* R36S: tiempo del proceso (plat.h), como en la Vita */
+#else
 uint64_t xb_rdtsc(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return ((uint64_t)t.tv_sec * 1000000u + t.tv_nsec / 1000u) * 733u; }
+#endif
 #endif
 
 /* 0x00351F70 — D3D: vacía el FIFO de la GPU. Pone el bit 0x10000 del registro NV2A 0x100410 y espera a que el

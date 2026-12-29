@@ -1,3 +1,4 @@
+/* NAME (en): ControllerOptions_OnExit */
 /* 0x000837E0 — elevado automáticamente de 15 bytes de x86 (tools/decomp/lift.py). Sin nombres ni estructuras: a nivel de registro. */
 #include "decomp/decomp.h"
 #include "decomp/lift.h"

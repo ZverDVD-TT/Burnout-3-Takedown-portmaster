@@ -6,7 +6,7 @@
  * del .xwb. Aquí se captura lo que el decodificador original lee de la cabecera (fn_001CE650 → wma_cap) y el resto se va trayendo
  * de la misma función a un búfer propio (wma_host), que FFmpeg (xwma.c, modo progresivo) decodifica.
  */
-#ifndef __vita__
+#if !defined(__vita__) && !defined(B3_R36S)      /* R36S: the real decoder (FFmpeg built statically, as on the Vita) */
 #include <stdint.h>
 void wma_cap(uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t r) { (void)a; (void)b; (void)c; (void)d; (void)r; }
 void wma_post(uint32_t a, uint32_t b) { (void)a; (void)b; }
@@ -54,9 +54,13 @@ static wt_t *de_ctx(uint32_t ctx, int crear)
     return wt[libre];
 }
 /* ---- decodificación adelantada en el núcleo auxiliar: FFmpeg costaba ~3 ms por paquete en el hilo principal (2 paquetes por fotograma) ---- */
+#ifdef __vita__
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
+#else
+#include "plat.h"
+#endif
 static uint64_t wus(void) { return sceKernelGetProcessTimeWide(); }      /* cronómetros WMATIEMPO (19-nov: parón de >1 s al cambiar de canción) */
 static uint64_t wma_t_orig;
 #define AN_CAP 32768u      /* fotogramas (potencia de 2): ~0,7 s a 44,1 kHz */

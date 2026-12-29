@@ -14,6 +14,9 @@ void fn_00020960(uint32_t p)
     XB_SIN_ENT("fn_00020960"); /* SINENT */
     float v;
     int k;
+#ifdef B3_R36S
+    { extern void r36s_perfil_mando(uint32_t); r36s_perfil_mando(p); }      /* (11-dic) control settings kept in rows 2 and 3 of Controllers (+0x2D, +0x2E) */
+#endif
     fn_00135A80(0x0040B6E0, (float)S8(p, 0x34) * F32(0x003A8298, 0));
     v = (float)S8(p, 0x35) * F32(0x003A8298, 0);
     F32(0x00411FD8, 0) = F32(0x003ECCF8, 0) * v;

@@ -1,3 +1,4 @@
+/* NAME (en): SettingsMenu_Init */
 /* 0x00085460 — elevado automáticamente de 310 bytes de x86 (tools/decomp/lift.py). Sin nombres ni estructuras: a nivel de registro. */
 #include "decomp/decomp.h"
 #include "decomp/lift.h"
@@ -166,6 +167,9 @@ L_8548A: ;
     /* 8553B: mov esi, 0x550db4 */
     esi = 0x550DB4u;
     /* 85540: call 0xf12a0 */
+#ifdef B3_R36S
+    { extern uint32_t r36s_settings_list_items(uint32_t); P_U32(esp, 20) = r36s_settings_list_items(P_U32(esp, 20)); }      /* (11-dic) + GRAPHICS */
+#endif
     xb_pila_sp = esp - 16;
     eax = ((lfs_uint32_t_u_u_u_u_u_u_u_u_u_u)fn_000F12A0)(ecx, esi, P_U32(esp, 0), P_U32(esp, 4), P_U32(esp, 8), P_U32(esp, 12), P_U32(esp, 16), P_U32(esp, 20), P_U32(esp, 24), P_U32(esp, 28));
     esp += 32;   /* ret 32 del llamado: stdcall limpia sus argumentos */

@@ -39,9 +39,13 @@ int nativo_pista_malla(uint32_t grupo, uint32_t malla, uint32_t mat);
 /* (29-nov) RECETAS por material del mundo (renderizador propio en la CPU, docs/decomp/renderizador_cpu.md). El hilo principal
  * crea la entrada (estado 1); el de la GPU, al dibujar ese material por el camino de siempre, guarda los registros resueltos
  * (estado 2) y en las siguientes pasadas por el camino de siempre los compara (validación). */
+#ifdef B3_R36S
+#define NAT_REC_N 4096u      /* (11-dic) R36S: 1024 filled up ~20 s into a race (track materials stream in): new materials got no recipe */
+#else
 #define NAT_REC_N 1024u
+#endif
 #define NAT_REC_NREG 176u
-typedef struct { volatile uint32_t mat, tex, estado, var; uint32_t r[NAT_REC_NREG]; uint32_t c1m[2]; float k99w, k96[3][4]; volatile uint32_t valid, difs, cap; uint32_t rt; volatile uint32_t falta_alt; volatile uint32_t animada; volatile uint32_t mezcla; } nat_rec_t;      /* animada: su textura cambió de fotograma (flechas de bombillas): siempre por el camino de siempre; mezcla: la receta capturada lleva mezcla (transparente o aditiva): no va por el directo */      /* rt: superficie de dibujo (0x210) de la captura; [NAT_REC_N, 2·NAT_REC_N) = recetas alternativas por (material, superficie), solo del hilo de la GPU; falta_alt: el hilo de la GPU pide tramos por el camino de siempre para capturar una alternativa */
+typedef struct { volatile uint32_t mat, tex, estado, var, ult; uint32_t r[NAT_REC_NREG]; uint32_t c1m[2]; float k99w, k96[3][4]; volatile uint32_t valid, difs, cap; uint32_t rt; volatile uint32_t falta_alt; volatile uint32_t animada; volatile uint32_t mezcla; } nat_rec_t;      /* animada: su textura cambió de fotograma (flechas de bombillas): siempre por el camino de siempre; mezcla: la receta capturada lleva mezcla (transparente o aditiva): no va por el directo */      /* rt: superficie de dibujo (0x210) de la captura; [NAT_REC_N, 2·NAT_REC_N) = recetas alternativas por (material, superficie), solo del hilo de la GPU; falta_alt: el hilo de la GPU pide tramos por el camino de siempre para capturar una alternativa */
 extern nat_rec_t *nat_rec;
 extern uint16_t nat_rec_lista[NAT_REC_NREG]; extern int nat_rec_n;
 int nativo_mundo_on(void);
@@ -55,3 +59,15 @@ void nativo_mundo_malla(uint32_t mat, uint32_t malla);
 unsigned long long sceKernelGetProcessTimeWide(void);
 static inline unsigned long long nat_reloj_lento(void) { static unsigned long long t_; static unsigned n_; if (!(n_++ & 255u)) t_ = sceKernelGetProcessTimeWide(); return t_; }
 #endif
+
+/* (11-dic) CONSTANTS RESTRUCTURE: vertex-constant uploads travel as references. D3D's uploaders (fn_0034FBE0/FC40/FC90) put the data in
+ * this ring and write only a 2-word method NV_KREF (value = entry number) into the command stream; the translation thread copies the
+ * entry into its constants at that point of the stream (nv2a.c, nv2a_k_ref). */
+#ifndef NKR_N
+#define NV_KREF 0x1FC8u
+#define NKR_N 65536u
+typedef struct { uint32_t slot, n; uint32_t w[16]; } nkr_t;
+extern nkr_t *nkr;
+extern volatile uint32_t nkr_leido;
+#endif
+

@@ -49,8 +49,13 @@ typedef struct { unsigned buttons; unsigned char lx, ly, rx, ry; } SceCtrlData;
 #define SCE_CTRL_CROSS 0x4000
 #define SCE_CTRL_SQUARE 0x8000
 #define SCE_CTRL_MODE_ANALOG 1
+#ifdef B3_R36S      /* R36S: el mando real por SDL (src/platform/r36s/r36s_plat.c) */
+int sceCtrlSetSamplingMode(int m);
+int sceCtrlPeekBufferPositive(int port, SceCtrlData *p, int n);
+#else
 static inline int sceCtrlSetSamplingMode(int m) { (void)m; return 0; }
 static inline int sceCtrlPeekBufferPositive(int port, SceCtrlData *p, int n) { (void)port; (void)n; memset(p, 0, sizeof *p); p->lx = p->ly = p->rx = p->ry = 128; return 1; }
+#endif
 
 #define PLAT_MAX 64
 static pthread_mutex_t plat_mtx[PLAT_MAX];
@@ -64,7 +69,13 @@ static inline SceUID sceKernelCreateMutex(const char *nombre, unsigned attr, int
     int id = plat_mtx_n++;
     (void)nombre; (void)attr; (void)init; (void)opt;
     pthread_mutexattr_init(&a);
+#ifdef B3_R36S
+    /* As on the Vita: a mutex is recursive only with SCE_KERNEL_MUTEX_ATTR_RECURSIVE (0x02). Otherwise re-locking by its owner fails
+     * at once instead of counting (with a recursive GIL a thread that locked it twice still held it after one unlock and slept with it). */
+    pthread_mutexattr_settype(&a, (attr & 0x02u) ? PTHREAD_MUTEX_RECURSIVE : PTHREAD_MUTEX_ERRORCHECK);
+#else
     pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
+#endif
     pthread_mutex_init(&plat_mtx[id], &a);
     return id;
 }
@@ -72,14 +83,42 @@ static inline int sceKernelLockMutex(SceUID id, int n, unsigned *t) { (void)n; (
 static inline int sceKernelTryLockMutex(SceUID id, int n) { (void)n; return pthread_mutex_trylock(&plat_mtx[id]) ? -1 : 0; }
 static inline int sceKernelUnlockMutex(SceUID id, int n) { (void)n; return pthread_mutex_unlock(&plat_mtx[id]); }
 static inline int sceKernelDelayThread(unsigned us) { usleep(us); return 0; }
-static inline uint64_t sceKernelGetProcessTimeWide(void)
+static inline unsigned long long sceKernelGetProcessTimeWide(void)      /* unsigned long long, como lo declaran los demás ficheros (en Linux uint64_t es unsigned long) */
 {
+#if defined(B3_R36S) && defined(__aarch64__)
+    {   /* R36S: the ARM generic timer counter read directly (a few ns; clock_gettime through the vDSO was 8% of the GPU thread and 16% of the
+         * game thread, called from every yield point). Same origin as before: process start + 1 s. */
+        extern unsigned long long plat_t0_us; extern unsigned long long plat_cnt_f;
+        unsigned long long c, f = plat_cnt_f, us;
+        __asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(c));
+        if (__builtin_expect(!f, 0)) { __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f)); plat_cnt_f = f; }
+        us = (c / f) * 1000000ull + (c % f) * 1000000ull / f;
+        if (__builtin_expect(!plat_t0_us, 0)) plat_t0_us = us - 1000000ull;
+        return us - plat_t0_us;
+    }
+#endif
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint64_t)t.tv_sec * 1000000ull + (uint64_t)t.tv_nsec / 1000ull;
+#ifdef B3_R36S
+    {   /* R36S: tiempo desde el arranque del proceso, como en la Vita. CLOCK_MONOTONIC cuenta desde el arranque del aparato (días): el
+         * contador de rendimiento de la Xbox (x733) llegaba a ~1e14 y el juego, que guarda tiempos en float, perdía la precisión (dt de 0 o ~22 ms) */
+        extern unsigned long long plat_t0_us; unsigned long long a_ = (unsigned long long)t.tv_sec * 1000000ull + (unsigned long long)t.tv_nsec / 1000ull;
+        if (!plat_t0_us) plat_t0_us = a_ - 1000000ull;      /* empieza en 1 s */
+        return a_ - plat_t0_us;
+    }
+#else
+    return (unsigned long long)t.tv_sec * 1000000ull + (unsigned long long)t.tv_nsec / 1000ull;
+#endif
 }
+#if defined(B3_R36S) && defined(__aarch64__)
+/* B3_FZ=1: FPCR.FZ + DN (flush denormals, default NaN), as a hard-float ARM32 core in RunFast mode; per thread */
+static inline void plat_fpcr(void) { if (getenv("B3_FZ")) { unsigned long f; __asm__ volatile("mrs %0, fpcr" : "=r"(f)); f |= (1ul << 24) | (1ul << 25); __asm__ volatile("msr fpcr, %0" :: "r"(f)); } }
+#else
+static inline void plat_fpcr(void) {}
+#endif
 static void *plat_entrada(void *p)
 {
+    plat_fpcr();
     int i = (int)(intptr_t)p;
     plat_th[i].f(plat_th[i].n, plat_th[i].arg);
     return 0;

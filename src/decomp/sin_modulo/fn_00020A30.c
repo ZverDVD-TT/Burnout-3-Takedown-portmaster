@@ -16,5 +16,8 @@ uint8_t fn_00020A30(uint32_t hdr, uint32_t out)
         uint32_t e = U32(hdr, 0xC) + i * 4;
         if (U32(e, 0)) U32(e, 0) += hdr;
     }
+#ifdef B3_R36S
+    { extern void r36s_textos_mando(uint32_t); r36s_textos_mando(hdr); }      /* (11-dic) the Controllers page rows become the port's control settings */
+#endif
     return 1;
 }

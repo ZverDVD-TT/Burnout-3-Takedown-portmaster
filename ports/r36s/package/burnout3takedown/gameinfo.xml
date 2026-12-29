@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<gameList>
+  <game>
+    <path>./Burnout 3 Takedown.sh</path>
+    <name>Burnout 3: Takedown</name>
+    <desc>Burnout 3: Takedown's crash-heavy arcade racing, running from a decompilation of the Xbox game with an OpenGL ES renderer.</desc>
+    <releasedate>20040907T000000</releasedate>
+    <developer>Criterion Games</developer>
+    <publisher>Electronic Arts</publisher>
+    <genre>Racing</genre>
+    <image>./burnout3takedown/screenshot.png</image>
+  </game>
+</gameList>

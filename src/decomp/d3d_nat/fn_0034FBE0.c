@@ -5,6 +5,10 @@
 
 void fn_0034FBE0_nat(uint32_t ecx, uint32_t edx)
 {
+#ifdef B3_R36S
+    { extern void nat_diag_k(uint32_t, uint32_t, int); nat_diag_k(ecx, 1u, 1); }
+    { extern int nat_k_ref(uint32_t, uint32_t, uint32_t, int); if (nat_k_ref(ecx, edx, 1u, 1)) return; }      /* (11-dic) by reference (nativo.c) */
+#endif
     uint32_t eax, t, b;
     for (;;) {
         eax = U32(0x0035DA40, 0) + 0x1c;

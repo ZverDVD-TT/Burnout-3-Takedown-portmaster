@@ -32,3 +32,15 @@ available at:
 
 Burnout 3: Takedown is (c) Criterion Games / Electronic Arts. This is an unofficial, non-commercial
 fan port; no game data is included. You need your own copy of the game.
+
+R36S (PortMaster) build only:
+
+- MaliSX2 0.6.1 (Vulkan driver for Mali on kbase), MIT, https://github.com/bmdhacks/malisx2, with parts of Mesa
+  (MIT and others, see licenses/LICENSE.Mesa.txt). Shipped as ports/burnout3takedown/vulkan/libvulkan_malisx2.so and loaded
+  only when B3_VULKAN=1. Licences: licenses/LICENSE.MaliSX2.txt, licenses/LICENSE.MaliSX2-Rust.txt, licenses/LICENSE.Mesa.txt.
+- glslang 15.4.0 (Khronos), statically linked for the Vulkan renderer (GLSL -> SPIR-V). Licence: licenses/LICENSE.glslang.txt
+  (BSD-3-Clause and others listed there).
+- Vulkan-Headers 1.4.321 (Khronos), Apache-2.0 OR MIT, third_party/vulkan-headers (build-time headers only).
+- FFmpeg 9.0.2 (WMA v2 + ASF), LGPL-2.1+, statically linked; source in third_party/ffmpeg-9.0.2.
+- hakuX (GPL-3.0-or-later, https://github.com/rfandango/hakuX) was studied as a reference for the NV2A emulation; no
+  hakuX code is included at this time.

@@ -34,10 +34,16 @@ Display settings: **Driver Details > Settings > Graphics** (an entry the port ad
 | FPS LOCK | 30, 50, 60 (default), 90, 120. A lock below the screen's refresh rate holds the game there (30 is a steady 30 fps and a cooler device); at or above it the lock does nothing. The game itself runs at most 60 frames a second, so 90 and 120 behave like 60 |
 | RENDER SCALE | 50% to 100% (default) in steps of 10%: the 3D scene in races is drawn at that fraction of its size and stretched; the HUD, text, pause menu and menus stay at full resolution |
 | ASPECT RATIO | 4:3 (default), 3:2, 16:10, 16:9, 1:1. The 4:3 picture is cropped to that shape (top and bottom for the wide ratios, the sides for 1:1), never stretched; where it does not fill the screen the borders show its edges mirrored and blurred. Applies at once |
+| MOTION BLUR | On (default), Off |
+| BLOOM | HIGH (default), LOW (drawn at half size), Off |
+| REFLECTIONS | HIGH (default), LOW (half size), Off: the reflections on the cars |
+| DETAIL | HIGH (default), MEDIUM, LOW: how far away cars and scenery stay detailed, plus shadows, skid marks, debris and small effects |
+
+For more speed, turn MOTION BLUR, BLOOM and REFLECTIONS off and set DETAIL to LOW.
 
 Races follow the real clock, so they keep their speed when the frame rate is under 60. An empty `gamedata/race_clock.off` turns that off (races then slow down with the frame rate).
 
-Changes apply at once; Confirm keeps them, Cancel undoes them. All of these are also kept in `gamedata/controles.txt` (`layout`, `swap_abxy`, `fps_lock`, `render_scale`, `aspect`). Face buttons are named here by their position as on a PlayStation pad (bottom = ✕, which is the button labelled B on most Linux handhelds).
+Changes apply at once; Confirm keeps them, Cancel undoes them. All of these are also kept in `gamedata/controles.txt` (`layout`, `swap_abxy`, `fps_lock`, `render_scale`, `aspect`, `motion_blur`, `bloom`, `reflections`, `detail`). Face buttons are named here by their position as on a PlayStation pad (bottom = ✕, which is the button labelled B on most Linux handhelds).
 
 PS2 layout (the default), while driving:
 
@@ -59,4 +65,4 @@ Both layouts: left stick or D-pad steer, right stick is the right stick, L3/R3 a
 
 ## Compile
 
-Source: this repository. In Linux or WSL with clang and an aarch64 sysroot holding the SDL2 and GLES2 development files: `python3 tools/r36s/build.py` (your PAL `default.xbe` in `assets_extracted/xbox/`), which makes `build/r36s/burnout3.aarch64`. The installer: `tools/r36s/build_installer.sh OUTPUT`.
+The source and the build steps are at https://github.com/manuelpllull/Burnout-3-Takedown-portmaster. GitHub Actions builds this zip there; no game files are needed.

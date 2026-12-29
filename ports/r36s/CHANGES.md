@@ -1,11 +1,18 @@
 # Burnout 3 Vita decomp → R36S: change register
 
 Every change made for the R36S port (PortMaster, dArkOS, RK3326 / Mali-G31, GLES 3.2 through SDL2 KMSDRM).
-All of it is uncommitted in the working tree at the time of writing. Newest entries at the top of each section.
+Newest entries at the top of each section.
 "Device" numbers are measured on the R36S over DeviceHub, in a race holding R1, EmulationStation stopped, aarch64 build.
 
-Every behaviour change has an off switch. File switches live in `ports/burnout3decomp/gamedata/` on the device
+Every behaviour change has an off switch. File switches live in `ports/burnout3takedown/gamedata/` on the device
 (the code calls that folder `ux0:data/burnout3/`); environment switches go on the launch line.
+
+## 2026-12-29: the zip is built by GitHub Actions
+
+| Change | Where | Off switch | Evidence |
+|---|---|---|---|
+| **PortMaster zip from a pipeline.** The two binaries that were committed (ISO installer, MaliSX2 driver) are out of the tree: the installer is compiled and the driver comes from its official 0.6.1 release (same SHA-256 as before). Dependencies are pinned by SHA-256. The four files generated from `default.xbe` are now in `tools/r36s/generated`, so the build needs no game file. | `.github/workflows/portmaster.yml`, `tools/r36s/{fetch_deps.sh,package.py,build.py,generated/}` | n/a | see the workflow runs; the pipeline's binary has not been run on the R36S yet |
+| Main README rewritten in English for this port; the Vita one is `docs/README.vita.md`. The port's README lists the four missing graphics settings. | `README.md`, `docs/README.vita.md`, `package/burnout3takedown/README.md` | n/a | n/a |
 
 ## Change log
 

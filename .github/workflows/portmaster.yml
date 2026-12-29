@@ -1,5 +1,8 @@
 # Builds the PortMaster zip for the R36S. It contains no game files and the build needs none.
-# Every run keeps the zip as an artifact; pushing a tag such as r36s-v1.0 also attaches it to a release.
+# Every run keeps the zip as an artifact. Two things also publish it as a release:
+#   - merging a pull request into main (or pushing to it): release r36s-build-N, N being the run's number
+#   - pushing a tag such as r36s-v1.0: a release with that name
+# Changes that only touch the documents listed under paths-ignore make no build.
 name: PortMaster zip
 
 on:
@@ -15,7 +18,7 @@ permissions:
 
 concurrency:
   group: portmaster-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}      # a merge never cancels the release before it
 
 jobs:
   build:
@@ -62,7 +65,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/r36s-v')
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/r36s-v'))
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -74,7 +77,7 @@ jobs:
       - name: Attach the zip to the release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('r36s-build-{0}', github.run_number) }}
         run: |
-          gh release create "$TAG" burnout3takedown.zip -R "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" \
+          gh release create "$TAG" burnout3takedown.zip -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --latest --generate-notes \
             --notes "PortMaster zip for the R36S. No game files: you need your own PAL Xbox disc image (Europe, En/Es/Nl/Sv)."

@@ -39,7 +39,7 @@ Races keep their real speed when the frame rate drops, instead of going into slo
 
 ## Building
 
-The [workflow](.github/workflows/portmaster.yml) builds the zip on GitHub for each push. The build needs no game files. A tag starting with `r36s-v` also makes a release.
+The [workflow](.github/workflows/portmaster.yml) builds the zip on GitHub and needs no game files. Pull requests are built as a check, and each one merged into `main` publishes a new [release](../../releases) with the zip, unless it only changes documents. A tag starting with `r36s-v` makes a release with that name.
 
 To build it yourself on Debian or Ubuntu (or WSL) with `clang-18`, `lld-18`, `llvm-18`, `cmake`, `make`, `curl` and Python 3:
 

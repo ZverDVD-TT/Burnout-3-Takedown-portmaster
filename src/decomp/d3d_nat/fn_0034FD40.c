@@ -9,6 +9,10 @@
 
 uint32_t fn_0034FD40_nat(uint32_t ecx, uint32_t edx, uint32_t a_s0)
 {
+#ifdef B3_R36S
+    { extern void nat_diag_k(uint32_t, uint32_t, int); nat_diag_k(ecx, (a_s0 + 3u) / 4u, 3); }
+    if (a_s0 && a_s0 <= 16u && !(a_s0 & 3u)) { extern int nat_k_ref(uint32_t, uint32_t, uint32_t, int); if (nat_k_ref(ecx, edx, a_s0 / 4u, 0)) return a_s0 == 16u ? 0u : (a_s0 << 18) | 0xB80u; }      /* (11-dic) whole registers by reference (nativo.c); the x86 returns the last header, or 0 for 16 words */
+#endif
     uint32_t edi = U32(0x0035DA40, 0);
     uint32_t esi = edx;
     uint32_t eax = a_s0;

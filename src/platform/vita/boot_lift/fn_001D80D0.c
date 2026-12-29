@@ -13,6 +13,7 @@ uint32_t fn_001D80D0(uint32_t a_s0, uint32_t a_s1, uint32_t a_s2)
     XB_COV(4406);
 #if defined(XB_EN_VITA) && !defined(XB_HOST) && !defined(XB_PRUEBA)
     { extern uint32_t nat_cov_ll; nat_cov_ll = xb_cov_prev_; }      /* CENSO: quién pidió el dibujo */
+    { extern void nat_diag_rw(int); nat_diag_rw(0); }
 #endif
     { /* WORLDROUTE: bounded diagnostics for the first race draws. */ extern void boot_log(const char *, ...); static unsigned wr_; if (U32(0x557E24u,0)==6 && wr_++ < 16) { uint32_t dv_=U32(0x35FEE8u,0), rt_=U32(dv_+0x1A04u,0); boot_log("WORLDROUTE indexed prim=%u count=%u indices=%X rt=%X off=%X", a_s0,a_s1,a_s2,rt_,rt_ ? U32(rt_+4u,0):0); } }
     { extern void boot_log(const char *, ...); static unsigned nl; if (nl++ < 3 || (nl % 4000) == 0) boot_log("FNLOG2 fn_001D80D0 #%u 4D4604=%X 557E24=%X", nl, U32(0x4D4604,0), U32(0x557E24,0)); }

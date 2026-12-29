@@ -373,7 +373,7 @@ L_3AC30: ;
     /* 3ACA4: call 0x34fc90 */
     xb_pila_sp = esp - 16;
     aa50_R = edx;
-    eax = ((lfs_uint32_t_u_u)fn_0034FC90)(ecx, edx);
+    { extern int nat_k_diferida(uint32_t, uint32_t); if (!nat_k_diferida(ecx, edx)) eax = ((lfs_uint32_t_u_u)fn_0034FC90)(ecx, edx); }      /* (11-dic) deferred matrix (nativo.c) */
     /* 3ACA9: mov eax, dword ptr [ebp + 8] */
     eax = U32((ebp + 0x8u), 0);
     /* 3ACAC: mov eax, dword ptr [eax + 0xc8] */
@@ -395,7 +395,8 @@ L_3AC30: ;
     xb_pila_sp = esp - 16;
     if (xk_diagp) { extern const char *volatile xk_3503_q2; extern uint32_t xk_3503_r2[6]; xk_3503_q2 = "3ACBC"; xk_3503_r2[0] = eax; xk_3503_r2[1] = ecx; xk_3503_r2[2] = edx; xk_3503_r2[3] = esi; xk_3503_r2[4] = edi; xk_3503_r2[5] = ebx; }   /*DIAG 17-nov*/
 { extern int nativo_obj_on(void); extern int nativo_inst(uint32_t, uint32_t); extern uint32_t nat_m_reg, nat_vb_paso;      /* (17-nov) copia de objeto con el renderizador propio */
-      if (nativo_obj_on() && nat_m_reg == 0x70u && nat_vb_paso == 20u && nativo_inst(P_U32(esp, 4), P_U32(esp, 8))) ;  else eax = ((lfs_uint32_t_u_u_u)fn_001D80D0)(P_U32(esp, 0), P_U32(esp, 4), P_U32(esp, 8)); }
+      { extern void nat_diag_rw(int); nat_diag_rw(1); }
+      { int ok_ = nativo_obj_on() && nat_m_reg == 0x70u && nat_vb_paso == 20u && nativo_inst(P_U32(esp, 4), P_U32(esp, 8)); if (!ok_) { extern void nat_k_emitir(void); nat_k_emitir(); eax = ((lfs_uint32_t_u_u_u)fn_001D80D0)(P_U32(esp, 0), P_U32(esp, 4), P_U32(esp, 8)); } } }
     /* 3ACC1: add esp, 0xc */
     esp = lf_add(&fl, esp, 0xCu, 0xFFFFFFFFu, 0x80000000u);
 L_3ACC4: ;
@@ -425,6 +426,7 @@ L_3ACD6: ;
     /* 3ACDC: ret 0x10 */
     goto Lret;
 Lret:
+    { extern void nat_k_emitir(void); nat_k_emitir(); }
     xb_local_fin(sp0);
     (void)esp;
     return eax;

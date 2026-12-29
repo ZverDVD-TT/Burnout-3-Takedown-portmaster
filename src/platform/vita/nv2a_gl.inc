@@ -1,11 +1,28 @@
 #include "efectos_carrera.h"
 #include "menu_depura.h"
 static int pantalla_w = 960, pantalla_h = 544;
+/* (11-dic) R36S: the screen buffer at the display's 640x480 with the game image filling it, instead of the Vita's 960x544 with the image
+ * 725x544 in the middle that was scaled back down to 640x480 every frame (28% more pixels for the composite, HUD and screen copy, and the
+ * 3D picture resampled twice, 640 -> 725 -> 640). pantalla_960.on or B3_PANTALLA_960=1: as before */
+static int gl_pant640(void)
+{
+#ifdef B3_R36S
+    static int v_ = -1; if (v_ < 0) { SceIoStat st_; v_ = !getenv("B3_PANTALLA_960") && sceIoGetstat("ux0:data/burnout3/pantalla_960.on", &st_) < 0; }
+    return v_;
+#else
+    return 0;
+#endif
+}
+int nv2a_gl_pant640(void) { return gl_pant640(); }
 #include <psp2/io/stat.h>
 #include <malloc.h>
 /* ancho en pantalla de la imagen de 640x480 de la Xbox: 725 = 4:3 centrado con márgenes, 960 = pantalla completa de la Vita (estirada en horizontal). Se elige con el fichero ux0:data/burnout3/pantalla_completa.on */
 static int gl_ancho_v = -1;
-static int gl_ancho_f(void) { if (gl_ancho_v < 0) { SceIoStat st; gl_ancho_v = sceIoGetstat("ux0:data/burnout3/cuatro_tres.on", &st) >= 0 ? 725 : 960;   /* pantalla completa por defecto (la Vita es 16:9); cuatro_tres.on devuelve las barras laterales */      /* panorámico: el juego dibuja ya en 16:9 anamórfico, se muestra a toda pantalla */ } return gl_ancho_v; }
+static int gl_ancho_f(void) {
+#ifdef B3_R36S      /* R36S: pantalla 4:3; el juego va en 4:3 (sin B3_WIDE, xkernel.c) y su imagen se dibuja a 725 de ancho, centrada */
+    if (gl_ancho_v < 0) gl_ancho_v = (getenv("B3_WIDE") || gl_pant640()) ? 960 : 725;      /* 640x480 screen: the image spans it all */
+#endif
+    if (gl_ancho_v < 0) { SceIoStat st; gl_ancho_v = sceIoGetstat("ux0:data/burnout3/cuatro_tres.on", &st) >= 0 ? 725 : 960;   /* pantalla completa por defecto (la Vita es 16:9); cuatro_tres.on devuelve las barras laterales */      /* panorámico: el juego dibuja ya en 16:9 anamórfico, se muestra a toda pantalla */ } return gl_ancho_v; }
 #define GL_ANCHO gl_ancho_f()
 /* franjas negras: el juego dibuja su imagen (HUD incluido) en las filas 16..464 de las 480 y deja ≈16 negras arriba y abajo. Con ux0:data/burnout3/rellenar_alto.on la proyección y los recortes
  * estiran esas 448 filas a toda la altura de la Vita (544). Sin el fichero, comportamiento anterior (480 filas). */
@@ -105,14 +122,24 @@ static unsigned long long gl_t_swap, gl_t_tex, gl_t_vol, gl_t_flush; static unsi
 static unsigned gl_bfr = 0xFFFFFFFFu;      /* último fotograma cuya pantalla se borró a negro (las franjas que el juego no dibuja salían blancas/sucias: el borrado solo ocurría si el juego pedía borrar el color) */
 
 typedef struct { uint32_t off, fm, pal, hash; int puntos, w, h, lineal, video, volteada; GLuint id; unsigned usado; unsigned bytes; unsigned hfr, vgen; unsigned wrp; unsigned hreal, estable; } gl_tex_t;      /* volteada: textura de una superficie de dibujo (se lee boca abajo) */
+#ifdef B3_R36S
+#define GL_TEX_N 1024
+static unsigned gl_tex_max_bytes_f(void) { static unsigned v_; if (!v_) v_ = getenv("B3_CACHE_VITA") ? (56u << 20) : (128u << 20); return v_; }
+#define GL_TEX_MAX_BYTES gl_tex_max_bytes_f()
+#else
 #define GL_TEX_N 384
-unsigned gl_n_vaciados; static gl_tex_t gl_tex[GL_TEX_N]; static unsigned gl_tex_bytes, gl_tex_reloj;
 #define GL_TEX_MAX_BYTES (56u << 20)
+#endif
+unsigned gl_n_vaciados; static gl_tex_t gl_tex[GL_TEX_N]; static unsigned gl_tex_bytes, gl_tex_reloj;
 
 static int gl_es_cara(void), gl_es_rt_gen(void);
 static int gl_objetivo_ok(void)
 {
+#ifdef B3_R36S
+    if (gl_estado > 0 && gl_hilo == 0) { extern void vgl_tomar_contexto(void); gl_hilo = sceKernelGetThreadId(); vgl_tomar_contexto(); }      /* EGL: el contexto pasa a este hilo */
+#else
     if (gl_estado > 0 && gl_hilo == 0) gl_hilo = sceKernelGetThreadId();      /* GL iniciado pronto (pantalla de carga): lo reclama el primer hilo que dibuja */
+#endif
     return gl_estado >= 0 && (gl_estado == 0 || sceKernelGetThreadId() == gl_hilo) && (sup_pitch() == 0xA00 || gl_es_cara() || gl_es_rt_gen());
 }
 
@@ -132,7 +159,9 @@ static int gl_iniciar(void)
 #endif
     /* (4-dic) sin bloque de la memoria de diálogos (último tamaño 0): si vitaGL se queda una parte, el sistema no puede abrir
      * sus diálogos y la instalación de trofeos fallaba con 0x800204C4 (los trofeos no llegaban a la app de Trofeos) */
-    vglInitWithCustomSizes(4 * 1024 * 1024, 960, 544, 16 * 1024 * 1024, 64 * 1024 * 1024, 4 * 1024 * 1024, 0, SCE_GXM_MULTISAMPLE_NONE);
+    if (gl_pant640()) { pantalla_w = 640; pantalla_h = 480; }
+    vglInitWithCustomSizes(4 * 1024 * 1024, pantalla_w, pantalla_h, 16 * 1024 * 1024, 64 * 1024 * 1024, 4 * 1024 * 1024, 0, SCE_GXM_MULTISAMPLE_NONE);
+    boot_log("GL: pantalla de dibujo %dx%d (imagen de %d de ancho lógico)", pantalla_w, pantalla_h, GL_ANCHO);
     sceKernelGetFreeMemorySize(&m1); boot_log("GL: memoria libre antes user=%d cdram=%d phycont=%d -> después user=%d cdram=%d phycont=%d", m0.size_user, m0.size_cdram, m0.size_phycont, m1.size_user, m1.size_cdram, m1.size_phycont); }      /* devuelve si hubo que cambiar la resolución, no si salió bien */
     vglWaitVblankStart(GL_FALSE);
     vglUseTripleBuffering(GL_FALSE);      /* doble búfer, como el juego original: lo que no se redibuja en un fotograma coincide con el que el juego espera (sin copia extra) */
@@ -154,8 +183,12 @@ static int gl_iniciar(void)
 
 static unsigned gl_rt_base_dbg(void);      /*DIAG*/
 static void nl_vaciar(void);      /* lote de copias de objetos (nv2a_nativo.inc) */
+static void mb_vaciar(void);      /* (11-dic) lote de la pista (nv2a_nativo.inc) */
+static void nat_skid_vaciar(void);      /* (21-dic) deferred skid-mark bucket (nv2a_nativo.inc) */
+void nv2a_mb_vaciar_ya(void);      /* the same, also while a draw is being queued: before a texture is (re)uploaded */
 static void gl_vaciar(void)
 {
+    mb_vaciar();      /* (11-dic) pending track draws first (they came before anything still pending elsewhere) */
     nl_vaciar();      /* 20-nov: todo lo que toca GL pasa por aquí antes de poner su estado: el lote pendiente se dibuja primero */
     if (!gl_n) return;
     {   static int sd = -1; if (sd < 0) { SceIoStat st; sd = sceIoGetstat("ux0:data/burnout3/sin_dibujo.on", &st) >= 0; }   /* prueba de bisección: sin glDrawArrays mientras está la página 5678C8 */
@@ -281,9 +314,14 @@ static void pt_informe(void)
 }
 /* ---- dibujo a textura: el juego dibuja en superficies de 640 que no presenta (p. ej. el garaje 3D del selector de coche) y luego las usa como textura ---- */
 extern int xb_calidad_gpu(unsigned);
-typedef struct { GLuint fbo, tex, dep; int fallo; } gl_buffer_fx;
-typedef struct { gl_buffer_fx reducido; int divisor; uint32_t base, pitch; int w, h; GLuint fbo, tex, dep; int ox, oy, cara; } gl_rt_t;      /* cara: 1 = cara de un mapa cúbico (subregión ox,oy del atlas) */
+typedef struct { GLuint fbo, tex, dep; int fallo, w, h; } gl_buffer_fx;
+typedef struct { gl_buffer_fx reducido; int mil; uint32_t base, pitch; int w, h; GLuint fbo, tex, dep; int ox, oy, cara; } gl_rt_t;      /* cara: 1 = cara de un mapa cúbico (subregión ox,oy del atlas); mil: tamaño físico en milésimas del del juego (1000 = el mismo; 500 = la mitad) */
 #define GL_RT_N 16
+#ifdef B3_R36S      /* R36S: profundidad de 24 bits en todas (la escena no siempre está en 0x2C30000: en esta edición, 0x2C10000) */
+#define B3_RT_PROF(base) GL_DEPTH_COMPONENT24      /* sin estencil: con él, el estado de estencil del juego (sombras) dejaba la escena en negro */
+#else
+#define B3_RT_PROF(base) ((base) == 0x2C30000u ? GL_DEPTH24_STENCIL8 : GL_DEPTH_COMPONENT16)
+#endif
 static gl_rt_t gl_rt[GL_RT_N], *gl_rt_act;      /* gl_rt_act = destino actual (0 = pantalla) */
 static uint32_t gl_disp[4]; static unsigned gl_disp_n;      /* superficies que el juego ya ha presentado (flip): son la pantalla */
 extern uint8_t xb_mmio[];
@@ -301,7 +339,7 @@ static gl_rt_t *gl_rt_crear(uint32_t base, uint32_t pitch)
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, r->w, r->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glGenRenderbuffers(1, &r->dep); glBindRenderbuffer(GL_RENDERBUFFER, r->dep); glRenderbufferStorage(GL_RENDERBUFFER, r->base == 0x2C30000u ? GL_DEPTH24_STENCIL8 : GL_DEPTH_COMPONENT16, r->w, r->h);
+    glGenRenderbuffers(1, &r->dep); glBindRenderbuffer(GL_RENDERBUFFER, r->dep); glRenderbufferStorage(GL_RENDERBUFFER, B3_RT_PROF(r->base), r->w, r->h);
     glGenFramebuffers(1, &r->fbo); glBindFramebuffer(GL_FRAMEBUFFER, r->fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->tex, 0);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, r->dep);
@@ -321,6 +359,7 @@ static int gl_cara_saltar(void)
 {
     static uint32_t b_ = 0xFFFFFFFFu; static unsigned f_ = 0xFFFFFFFFu, hecho_, permitido_[6]; static int res_, on_ = -1;
     uint32_t base = R(0x210) & NV_RAM; gl_rt_t *r; int c;
+    if (xb_calidad_gpu(0) <= 0) return gl_es_cara();      /* (20-dic) REFLECTIONS = OFF: skip cubemap faces only */
     if (base == b_ && f_ == gl_frames) return res_;
     b_ = base; f_ = gl_frames; res_ = 0;
 #ifdef __vita__
@@ -393,16 +432,16 @@ static int gl_es_rt_gen(void)
 /* (18-nov) DIAG: con cada captura a petición, las superficies propias del juego (≤ 256x256) y el atlas de reflejos a ux0:data/burnout3/rt_<base>.ppm */
 static void gl_rt_volcar(void)
 {
-    static uint8_t px_[384 * 256 * 4]; char nm_[80], cab_[32]; int q, y_, x_; GLint old_; SceUID fd_;
+    static uint8_t px_[640 * 480 * 4]; char nm_[80], cab_[32]; int q, y_, x_; GLint old_; SceUID fd_;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &old_); glPixelStorei(GL_PACK_ALIGNMENT, 1);
     for (q = -1; q < GL_RT_N; q++) {
         GLuint fb = q < 0 ? gl_atlas_fbo : gl_rt[q].fbo; int w = q < 0 ? 384 : gl_rt[q].w, h = q < 0 ? 256 : gl_rt[q].h; uint32_t b = q < 0 ? 0xA7A5u : gl_rt[q].base;
-        if (!fb || (q >= 0 && (!gl_rt[q].tex || gl_rt[q].cara || w > 384 || h > 256 || w < 8 || h < 8))) continue;
+        if (!fb || (q >= 0 && (!gl_rt[q].tex || gl_rt[q].cara || w > 640 || h > 480 || w < 8 || h < 8))) continue;
         glBindFramebuffer(GL_FRAMEBUFFER, fb); glReadPixels(q < 0 ? 0 : gl_rt[q].ox, q < 0 ? 0 : gl_rt[q].oy, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px_);
         snprintf(nm_, sizeof nm_, "ux0:data/burnout3/rt_%X.ppm", b);
         fd_ = sceIoOpen(nm_, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777); if (fd_ < 0) continue;
         snprintf(cab_, sizeof cab_, "P6\n%d %d\n255\n", w, h); sceIoWrite(fd_, cab_, (unsigned)strlen(cab_));
-        for (y_ = h - 1; y_ >= 0; y_--) { uint8_t ln_[384 * 3]; for (x_ = 0; x_ < w; x_++) memcpy(ln_ + 3 * x_, px_ + ((size_t)y_ * w + x_) * 4, 3); sceIoWrite(fd_, ln_, (unsigned)(3 * w)); }
+        for (y_ = h - 1; y_ >= 0; y_--) { uint8_t ln_[640 * 3]; for (x_ = 0; x_ < w; x_++) memcpy(ln_ + 3 * x_, px_ + ((size_t)y_ * w + x_) * 4, 3); sceIoWrite(fd_, ln_, (unsigned)(3 * w)); }
         sceIoClose(fd_); boot_log("RTVOLCADO %s %dx%d", nm_, w, h); }
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)old_);
 }
@@ -413,31 +452,38 @@ static void gl_rt_volcar(void)
 static gl_buffer_fx atlas_reducido[2];
 static gl_buffer_fx *buffer_fx(gl_rt_t *r)
 {
-    return r->cara ? &atlas_reducido[r->divisor == 4] : &r->reducido;
+    return r->cara ? &atlas_reducido[r->mil == 250] : &r->reducido;
 }
 static GLuint textura_fx(gl_rt_t *r)
 {
-    return r->divisor > 1 ? buffer_fx(r)->tex : r->tex;
+    return r->mil < 1000 ? buffer_fx(r)->tex : r->tex;
 }
 static int escala_fx(gl_rt_t *r)
 {
     uint32_t estado = RD32(0x567534u);
-    if (estado != 0x567560u && estado != 0x5675C0u) return 1;
-    if (r->cara) return 128 / xb_calidad_gpu(0);
+    if (estado != 0x567560u && estado != 0x5675C0u) return 1000;
+    if (r->cara) { int sz_ = xb_calidad_gpu(0); if (sz_ <= 0) return 1000; int d_ = 128 / sz_; return d_ > 1 ? 1000 / d_ : 1000; }
     if ((r->w == 320 && r->h == 240 && r->pitch == 640) ||
         (r->w == 160 && r->h == 120 && r->pitch == 320))
-        return xb_calidad_gpu(2);
-    return 1;
+        { int d_ = xb_calidad_gpu(2); return d_ > 1 ? 1000 / d_ : 1000; }
+#ifdef B3_R36S
+    /* (11-dic) render scale (Settings > Controllers row 4): the surface the race's 3D scene is drawn into (640x480; the screen then only gets
+     * its composite, the effects and the HUD, at full size) is drawn at that fraction of its size and sampled stretched */
+    if (r->w == 640 && r->h == 480) { extern int r36s_escala_pct(void); return 10 * r36s_escala_pct(); }      /* race and its pause menu (0x5675C0, which shows the frozen scene): the same surface */
+#endif
+    return 1000;
 }
-static void preparar_fx(gl_rt_t *r, int divisor)
+static void preparar_fx(gl_rt_t *r, int mil)
 {
-    r->divisor = divisor;
-    if (divisor == 1) return;
+    r->mil = mil;
+    if (mil >= 1000) { r->mil = 1000; return; }
     gl_buffer_fx *b = buffer_fx(r);
-    if (b->fallo) { r->divisor = 1; return; }
-    if (b->fbo) return;
-    int w = r->w * (r->cara ? 3 : 1) / divisor;
-    int h = r->h * (r->cara ? 2 : 1) / divisor;
+    if (b->fallo) { r->mil = 1000; return; }
+    int w = r->w * (r->cara ? 3 : 1) * mil / 1000;
+    int h = r->h * (r->cara ? 2 : 1) * mil / 1000;
+    if (b->fbo && b->w == w && b->h == h) return;
+    if (b->fbo) { glDeleteFramebuffers(1, &b->fbo); glDeleteTextures(1, &b->tex); glDeleteRenderbuffers(1, &b->dep); b->fbo = b->tex = b->dep = 0; }      /* another scale */
+    b->w = w; b->h = h;
     glGenTextures(1, &b->tex);
     glBindTexture(GL_TEXTURE_2D, b->tex);
     gl_tex_ligada = 0;
@@ -449,15 +495,21 @@ static void preparar_fx(gl_rt_t *r, int divisor)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glGenRenderbuffers(1, &b->dep);
     glBindRenderbuffer(GL_RENDERBUFFER, b->dep);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h);
-    glGenFramebuffers(1, &b->fbo);
-    glBindFramebuffer(GL_FRAMEBUFFER, b->fbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, b->tex, 0);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, b->dep);
+    {   GLenum fp_ = r->cara ? GL_DEPTH_COMPONENT16 : B3_RT_PROF(r->base);      /* the same depth (and stencil) as the full-size surface */
+        glRenderbufferStorage(GL_RENDERBUFFER, fp_, w, h);
+        glGenFramebuffers(1, &b->fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, b->fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, b->tex, 0);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, b->dep);
+        if (fp_ == GL_DEPTH24_STENCIL8) glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, b->dep); }
     GLenum estado = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-    boot_log("CALIDAD superficie %X %dx%d FBO=%X", r->base, w, h, estado);
-    if (estado != GL_FRAMEBUFFER_COMPLETE) { b->fallo = 1; r->divisor = 1; }
+    glDisable(GL_SCISSOR_TEST); glClearColor(0.f, 0.f, 0.f, 1.f); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); gl_clip_x = 0xFFFFFFFFu;
+    boot_log("CALIDAD superficie %X %dx%d (%d/1000) FBO=%X", r->base, w, h, mil, estado);
+    if (estado != GL_FRAMEBUFFER_COMPLETE) { b->fallo = 1; r->mil = 1000; }
 }
+#ifdef B3_R36S
+static int esc_bw, esc_bh;      /* full size of the screen FBO (B3_ESCALA_TODO) */
+#endif
 static void gl_destino(void)
 {
     uint32_t base = R(0x210) & NV_RAM, pitch = sup_pitch(); gl_rt_t *d = 0;
@@ -469,18 +521,36 @@ static void gl_destino(void)
     }
     if (gl_es_cara()) { d = gl_rt_buscar(base); if (!d) d = gl_cara_crear(base); }
     else if (gl_es_rt_gen()) { d = gl_rt_buscar(base); if (!d) d = gl_rt_crear(base, pitch); }
+#ifdef B3_R36S
+#endif
     if (!d && gl_bfr != gl_frames) {      /* primer dibujo del fotograma en pantalla: se borra el búfer entero a negro (una sola vez por fotograma) */
-        gl_bfr = gl_frames; gl_vaciar(); gl_rt_act = 0; glBindFramebuffer(GL_FRAMEBUFFER, 0); glViewport(0, 0, pantalla_w, pantalla_h);
+        gl_bfr = gl_frames; nat_skid_vaciar(); gl_vaciar(); gl_rt_act = 0; glBindFramebuffer(GL_FRAMEBUFFER, 0); glViewport(0, 0, pantalla_w, pantalla_h);
         glDisable(GL_SCISSOR_TEST); glClearColor(0.f, 0.f, 0.f, 1.f); glClear(GL_COLOR_BUFFER_BIT); gl_clip_x = 0xFFFFFFFFu; return;
     }
-    int divisor = d ? escala_fx(d) : 1;
-    if (d == gl_rt_act && (!d || d->divisor == divisor)) return;
+    int mil = d ? escala_fx(d) : 1000;
+    if (d == gl_rt_act && (!d || d->mil == mil)) return;
+    nat_skid_vaciar();
     gl_vaciar();
+#ifdef B3_R36S
+    {   static uint32_t visto_[16]; static int nv_;
+        if (d) { int q_; for (q_ = 0; q_ < nv_; q_++) if (visto_[q_] == d->fbo) break;
+            if (q_ == nv_ && nv_ < 16) { visto_[nv_++] = d->fbo; boot_log("DESTINO_FBO fbo=%u base=%X %dx%d cara=%d mil=%d", (unsigned)d->fbo, d->base, d->w, d->h, d->cara, mil); } }
+    }
+    if (gl_rt_act) {      /* (21-dic) #6: discard dead depth/stencil before switching away from an offscreen RT */
+        extern void gh_vgl_invalidar_fb(int); extern void vgl_invalidar_fb(int);
+        int ts_ = (!gl_rt_act->cara && B3_RT_PROF(gl_rt_act->base) == GL_DEPTH24_STENCIL8);
+#ifdef B3_GLHILO_REC
+        gh_vgl_invalidar_fb(ts_);
+#else
+        vgl_invalidar_fb(ts_);
+#endif
+    }
+#endif
     gl_rt_act = d;
-    if (d) { preparar_fx(d, divisor);
-        divisor = d->divisor;
-        glBindFramebuffer(GL_FRAMEBUFFER, divisor == 1 ? d->fbo : buffer_fx(d)->fbo);
-        glViewport(d->ox / divisor, d->oy / divisor, d->w / divisor, d->h / divisor); }
+    if (d) { preparar_fx(d, mil);
+        mil = d->mil;
+        glBindFramebuffer(GL_FRAMEBUFFER, mil >= 1000 ? d->fbo : buffer_fx(d)->fbo);
+        glViewport(d->ox * mil / 1000, d->oy * mil / 1000, d->w * mil / 1000, d->h * mil / 1000); }
     else { glBindFramebuffer(GL_FRAMEBUFFER, 0); glViewport(0, 0, pantalla_w, pantalla_h); }
     gl_clip_x = 0xFFFFFFFFu;
 }
@@ -489,12 +559,59 @@ unsigned dbg_tex_o, dbg_tex_tam, dbg_tex_f, dbg_tex_p;      /*DIAG: última text
 static gl_tex_t *gl_textura(void)
 {
     unsigned long long tq = PNOW(), t1, t2; gl_tex_t *r;
+#ifdef B3_R36S
+    /* (10-dic) the speed blur (929A8D0F) reads the screen buffer (28A4000/29D0000) as a 640x480 texture: on the R36S that picture
+     * only exists in the GPU, so the Xbox RAM gave black and the blur darkened the edges. Once per frame the screen is copied
+     * (GPU blit of the 640x480 game area) into its own texture. pantalla_copia_off.on: as before */
+    if (gl_es_pantalla(tex_p_o & NV_RAM) && ({ static int pc_ = -1; if (pc_ < 0) { SceIoStat stp_; pc_ = sceIoGetstat("ux0:data/burnout3/pantalla_copia_off.on", &stp_) < 0; boot_log("PANTALLA COPIA %s", pc_ ? "activa" : "desactivada"); } pc_; })) {
+        static gl_tex_t pce; static GLuint pfb_, ptx_; static unsigned pfr_ = 0xFFFFFFFFu;
+        if (!pfb_) { nv2a_mb_vaciar_ya(); gl_vaciar(); glGenTextures(1, &ptx_); glBindTexture(GL_TEXTURE_2D, ptx_); gl_tex_ligada = 0;
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 640, 480, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glGenFramebuffers(1, &pfb_); glBindFramebuffer(GL_FRAMEBUFFER, pfb_); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ptx_, 0);
+            boot_log("PANTALLA COPIA FBO=%X", glCheckFramebufferStatus(GL_FRAMEBUFFER));
+            if (gl_rt_act) glBindFramebuffer(GL_FRAMEBUFFER, gl_rt_act->mil < 1000 ? buffer_fx(gl_rt_act)->fbo : gl_rt_act->fbo); else glBindFramebuffer(GL_FRAMEBUFFER, 0); }
+        if (pfr_ != gl_frames) {      /* game area 640x480 -> screen pixels: x as the 2D/3D projection (GL_ANCHO wide, centred), y from GL_Y0 over GL_ALTO */
+            float W_ = (float)pantalla_w, H_ = (float)pantalla_h, A_ = (float)GL_ANCHO;
+            int x0_ = (int)(W_ * ((960.f - A_) / 2.f) / 960.f + .5f), x1_ = (int)(W_ * ((960.f - A_) / 2.f + A_) / 960.f + .5f);
+            int yt_ = (int)(H_ - (0.f - (float)GL_Y0) / (float)GL_ALTO * H_ + .5f), yb_ = (int)(H_ - (480.f - (float)GL_Y0) / (float)GL_ALTO * H_ + .5f);
+            extern void gh_copiar_pantalla(GLuint, int, int, int, int, int, int); extern void vgl_copiar_pantalla(GLuint, int, int, int, int, int, int);
+            nat_skid_vaciar(); nv2a_mb_vaciar_ya(); gl_vaciar(); pfr_ = gl_frames;
+#ifdef B3_GLHILO_REC
+            gh_copiar_pantalla(pfb_, x0_, yb_, x1_, yt_, 640, 480);
+#else
+            vgl_copiar_pantalla(pfb_, x0_, yb_, x1_, yt_, 640, 480);
+#endif
+            { static int nl_; if (!nl_++) boot_log("PANTALLA COPIA origen x=%d..%d y=%d..%d de %dx%d", x0_, x1_, yb_, yt_, pantalla_w, pantalla_h); } }
+        pce.volteada = 1; pce.id = ptx_; pce.w = 640; pce.h = 480;
+        { uint32_t cf_ = (tex_p_f >> 8) & 0xFF; pce.lineal = (cf_ >= 0x10 && cf_ <= 0x13) || cf_ == 0x1E || cf_ == 0x1F || cf_ == 0x2C; }
+        tex_lineal = pce.lineal; tex_w = 640; tex_h = 480; tex_pend = 0; return &pce;
+    }
+#endif
     { gl_rt_t *rt_ = gl_rt_buscar(tex_p_o & NV_RAM); if (rt_ && !gl_es_pantalla(rt_->base)) { static gl_tex_t rte; rte.volteada = 1; rte.id = textura_fx(rt_); rte.w = rt_->cara ? 3 * GL_CARA : rt_->w; rte.h = rt_->cara ? 2 * GL_CARA : rt_->h; { uint32_t cf_ = (tex_p_f >> 8) & 0xFF; rte.lineal = (cf_ >= 0x10 && cf_ <= 0x13) || cf_ == 0x1E || cf_ == 0x1F || cf_ == 0x2C || rt_->cara; } tex_lineal = rte.lineal; tex_w = rt_->w; tex_h = rt_->h; tex_pend = 0; return &rte; } }
     uint32_t tam, hash = 0;
     int k, libre = -1, ev = 0; gl_tex_t *e = 0;
     pt_n++;
+#ifdef B3_R36S
+    {   /* (21-dic) Re-upload prompt button textures if SWAP A/B X/Y is toggled live (or once both A_Button/B_Button are captured) */
+        extern int r36s_ctl_swap, r36s_swap_reup; static int ult_sw_ = -1;
+        if (ult_sw_ != r36s_ctl_swap || r36s_swap_reup) {
+            int qi_;
+            if (ult_sw_ >= 0 || r36s_swap_reup) for (qi_ = 0; qi_ < GL_TEX_N; qi_++)
+                if (gl_tex[qi_].id && ((gl_tex[qi_].w == 128 && gl_tex[qi_].h == 64) || (gl_tex[qi_].w == 32 && gl_tex[qi_].h == 32))) {
+                    gl_tex[qi_].hash ^= 0x5A5A5A5Au; gl_tex[qi_].hfr = 0; gl_tex[qi_].estable = 0;
+                }
+            ult_sw_ = r36s_ctl_swap; r36s_swap_reup = 0;
+        }
+    }
+#endif
     {   /* caché directa de búsqueda: casi todos los dibujos usan una textura ya conocida (antes: barrido lineal de 384 entradas en cada llamada) */
+#ifdef B3_R36S
+        static int16_t dc_[2048]; static int dc_ini; unsigned h_ = ((tex_p_o >> 6) ^ (tex_p_o >> 16) ^ (tex_p_f * 31u) ^ (tex_p_p * 17u)) & 2047u;
+#else
         static int16_t dc_[1024]; static int dc_ini; unsigned h_ = ((tex_p_o >> 6) ^ (tex_p_o >> 16) ^ (tex_p_f * 31u) ^ (tex_p_p * 17u)) & 1023u;
+#endif
         if (!dc_ini) { memset(dc_, -1, sizeof dc_); dc_ini = 1; }
         k = dc_[h_];
         if (k >= 0 && k < GL_TEX_N && gl_tex[k].id && gl_tex[k].off == tex_p_o && gl_tex[k].fm == tex_p_f && gl_tex[k].pal == tex_p_p) e = &gl_tex[k];
@@ -510,6 +627,9 @@ static gl_tex_t *gl_textura(void)
     tam = gl_tex_tam(tex_p_f, tex_p_p);
     if (tam > 0x4000000u - (tex_p_o & NV_RAM)) { static unsigned nc_; if (nc_++ < 8) boot_log("GLTEX tamaño fuera de la RAM: off=%X fmt=%X pitch=%X tam=%u (se recorta)", tex_p_o, tex_p_f, tex_p_p, tam); tam = 0x4000000u - (tex_p_o & NV_RAM); }
     if (e && e->hfr == gl_tex_reloj + 1u && !e->video && !gl_es_video(tex_p_o)) hash = e->hash;   /* ya comprobada en este fotograma */
+#ifdef B3_R36S
+    else if (e && ({ extern volatile uint32_t xk_xmv_tex[4]; uint32_t o_ = tex_p_o & NV_RAM; o_ == xk_xmv_tex[0] || o_ == xk_xmv_tex[1] || o_ == xk_xmv_tex[2] || o_ == xk_xmv_tex[3]; })) { unsigned long long th = GPNOW(); hash = gl_tex_hash(tex_p_o, tam ? tam : 4); pt_hash += GPNOW() - th; }      /* R36S: a video texture (XMV, written by the CPU decoder) is checked every frame; the "stable texture" shortcut showed the menu video at ~4 fps */
+#endif
     else if (e && !e->video && e->estable >= 8u && gl_tex_reloj - e->hreal < (e->estable >= 128u ? 64u : e->estable >= 32u ? 16u : 4u) && !gl_es_video(tex_p_o) && !gl_hash_siempre()) hash = e->hash;      /* textura estable: se revisa su contenido cada 4 fotogramas, cada 16 si lleva 32 revisiones iguales y cada 64 si lleva 128 */      /* textura estable: se revisa su contenido solo cada 4 fotogramas */
     else { unsigned long long th = GPNOW(); dbg_tex_o = tex_p_o; dbg_tex_tam = tam; dbg_tex_f = tex_p_f; dbg_tex_p = tex_p_p; hash = gl_tex_hash(tex_p_o, tam ? tam : 4); pt_hash += GPNOW() - th; if (e) { if (hash == e->hash) { if (e->estable < 255u) e->estable++; } else e->estable = 0; e->hreal = gl_tex_reloj; } }
     if (!e) {
@@ -519,9 +639,9 @@ static gl_tex_t *gl_textura(void)
     e->usado = gl_tex_reloj; e->hfr = gl_tex_reloj + 1u;
     if (gl_es_video(tex_p_o)) {
         if (!ev && !e->video) ev = 1;
-        if (ev) { gl_vaciar(); glBindTexture(GL_TEXTURE_2D, e->id); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, gl_video.w, gl_video.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL); e->video = 1; e->w = gl_video.w; e->h = gl_video.h; e->lineal = 1; e->hash = 0; gl_video.visto = gl_video.gen - 1; }
+        if (ev) { nv2a_mb_vaciar_ya(); gl_vaciar(); glBindTexture(GL_TEXTURE_2D, e->id); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, gl_video.w, gl_video.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL); e->video = 1; e->w = gl_video.w; e->h = gl_video.h; e->lineal = 1; e->hash = 0; gl_video.visto = gl_video.gen - 1; }
         if (e->vgen != gl_video.gen) {
-            gl_vaciar(); glBindTexture(GL_TEXTURE_2D, e->id); gl_tex_ligada = e->id;
+            nv2a_mb_vaciar_ya(); gl_vaciar(); glBindTexture(GL_TEXTURE_2D, e->id); gl_tex_ligada = e->id;
             rg_video_ligar(gl_video.data, gl_video.w, gl_video.h);
             e->vgen = gl_video.gen;
         }
@@ -533,7 +653,7 @@ static gl_tex_t *gl_textura(void)
     if (ev || e->hash != hash) {
         unsigned long long pk0_ = sceKernelGetProcessTimeWide();      /* (21-nov) PICOTEX: texturas cuya (re)creación tarda >= 8 ms en el hilo de la GPU (parones al cargar tramos) */
         unsigned long long pico_decode_us = 0, pico_upload_us = 0;
-        gl_vaciar();
+        nv2a_mb_vaciar_ya(); gl_vaciar();
         const unsigned long long pico_flush_us = sceKernelGetProcessTimeWide() - pk0_;
         pt_rec++; if (ev) pt_rec_ev++; pt_bytes += tam;
         int cf = (tex_p_f >> 8) & 0xFF;
@@ -577,7 +697,7 @@ static gl_tex_t *gl_textura(void)
     int puntos = xb_calidad_gpu(1) && gl_rt_act && !e->lineal &&
         (RD32(0x567534u) == 0x567560u || RD32(0x567534u) == 0x5675C0u);
     if (e->puntos != puntos) {
-        gl_vaciar();
+        nv2a_mb_vaciar_ya(); gl_vaciar();
         glBindTexture(GL_TEXTURE_2D, e->id);
         gl_tex_ligada = e->id;
         GLint filtro = puntos ? GL_NEAREST : GL_LINEAR;
@@ -704,6 +824,7 @@ static void gl_estado_dibujo(void)
 
 static void gl_triangulo(const vtx *a, const vtx *b, const vtx *c)
 {
+    mb_vaciar();
     const vtx *t[3]; int k, q;
     float su = 1.f, sv = 1.f;
     if (!isfinite(a->x) || !isfinite(a->y) || !isfinite(b->x) || !isfinite(b->y) || !isfinite(c->x) || !isfinite(c->y)) return;
@@ -724,6 +845,7 @@ static void gl_triangulo(const vtx *a, const vtx *b, const vtx *c)
 static void gl_limpiar(uint32_t v)
 {
     if (gl_cara_saltar()) return;      /* (3-dic) cara del cubo fuera de su turno: conserva lo dibujado */
+    nat_skid_vaciar();
     nv_est_sucio = 1;
     uint32_t col = R(0x1D90);
 #ifdef __vita__
@@ -737,7 +859,7 @@ static void gl_limpiar(uint32_t v)
     if (v & 0xF1u) gl_destino();      /* el borrado (profundidad incluida) va al destino de la superficie actual, no al anterior */
     if (v & 1u) {
         gl_vaciar();
-        if (gl_rt_act && gl_rt_act->cara) { glEnable(GL_SCISSOR_TEST); glScissor(gl_rt_act->ox / gl_rt_act->divisor, gl_rt_act->oy / gl_rt_act->divisor, gl_rt_act->w / gl_rt_act->divisor, gl_rt_act->h / gl_rt_act->divisor); } else glDisable(GL_SCISSOR_TEST);
+        if (gl_rt_act && gl_rt_act->cara) { glEnable(GL_SCISSOR_TEST); glScissor(gl_rt_act->ox * gl_rt_act->mil / 1000, gl_rt_act->oy * gl_rt_act->mil / 1000, gl_rt_act->w * gl_rt_act->mil / 1000, gl_rt_act->h * gl_rt_act->mil / 1000); } else glDisable(GL_SCISSOR_TEST);
         glEnable(GL_DEPTH_TEST); glDepthMask(GL_TRUE); glClear(GL_DEPTH_BUFFER_BIT); glDisable(GL_DEPTH_TEST); gl_clip_x = 0xFFFFFFFFu;      /* limpieza de profundidad */
     }
     if (!(v & 0xF0)) return;
@@ -747,7 +869,7 @@ static void gl_limpiar(uint32_t v)
     if (gl_rt_act && ENV_ON("B3_RTNEGRO")) col = 0xFF000000u;      /*DIAG: superficies fuera de pantalla borradas a negro*/
     glClearColor(((col >> 16) & 255) / 255.f, ((col >> 8) & 255) / 255.f, (col & 255) / 255.f, ((col >> 24) & 255) / 255.f);
     if (gl_rt_act) {      /* en pantalla la limpia el cambio de búfer; una superficie fuera de pantalla se limpia aquí (las caras del cubo solo en su subregión) */
-        if (gl_rt_act->cara) { glEnable(GL_SCISSOR_TEST); glScissor(gl_rt_act->ox / gl_rt_act->divisor, gl_rt_act->oy / gl_rt_act->divisor, gl_rt_act->w / gl_rt_act->divisor, gl_rt_act->h / gl_rt_act->divisor); } else glDisable(GL_SCISSOR_TEST);
+        if (gl_rt_act->cara) { glEnable(GL_SCISSOR_TEST); glScissor(gl_rt_act->ox * gl_rt_act->mil / 1000, gl_rt_act->oy * gl_rt_act->mil / 1000, gl_rt_act->w * gl_rt_act->mil / 1000, gl_rt_act->h * gl_rt_act->mil / 1000); } else glDisable(GL_SCISSOR_TEST);
         glClear(GL_COLOR_BUFFER_BIT); gl_clip_x = 0xFFFFFFFFu;
     } else {      /* en pantalla: el juego solo borra su ventana de dibujo, así que las franjas de arriba y abajo conservaban restos de pantallas anteriores (la bola de Crash Nav). Se borra el búfer entero cuando el juego pide el borrado, no tras cada presentación: un fotograma presentado sin redibujar saldría negro (parpadeo) */
         /* solo el primero de cada fotograma: los borrados parciales posteriores no deben tapar lo ya dibujado (parpadeo negro/3D) */
@@ -838,6 +960,9 @@ static GLuint b3_tex; static int b3_tex_estado;
 void nv2a_gl_pre_iniciar(void)
 {
     if (gl_iniciar()) gl_hilo = 0;      /* contexto creado desde el hilo principal: el primer hilo que dibuje lo reclama */
+#ifdef B3_R36S
+    { extern void vgl_soltar_contexto(void); if (gl_hilo == 0) vgl_soltar_contexto(); }      /* EGL: un contexto solo puede estar activo en un hilo */
+#endif
 }
 
 /* ORDEN (18-nov): lista de dibujos del fotograma que sigue a una captura a petición (gl_orden_fr): destino, programa o tipo nativo,
@@ -946,9 +1071,15 @@ void nv2a_gl_flip(void)
 static void nv2a_gl_flip_i(void)
 {
     nat_ffl_vaciar();      /* (30-nov) lote de la transformación fija en línea pendiente */
+    nat_skid_vaciar();
     if (gl_estado <= 0) return;
     gl_vaciar();
+#ifdef B3_R36S      /* el juego vuelve a crear sus búferes de pantalla al empezar la carrera (direcciones nuevas): con la lista llena se tomaban por
+                    * superficies fuera de pantalla y la carrera salía en negro. La lista guarda las 4 últimas (la más antigua se sustituye) */
+    { static unsigned gd_; uint32_t c_ = *(uint32_t *)(xb_mmio + 0x600800) & NV_RAM; if (c_ && !gl_es_pantalla(c_)) { if (gl_disp_n < 4) gl_disp[gl_disp_n++] = c_; else gl_disp[gd_++ & 3u] = c_; boot_log("PANTALLA nueva superficie %X", c_); } }
+#else
     { uint32_t c_ = *(uint32_t *)(xb_mmio + 0x600800) & NV_RAM; if (!gl_es_pantalla(c_) && gl_disp_n < 4) gl_disp[gl_disp_n++] = c_; }
+#endif
     if (gl_rt_act) { gl_rt_act = 0; glBindFramebuffer(GL_FRAMEBUFFER, 0); glViewport(0, 0, pantalla_w, pantalla_h); gl_clip_x = 0xFFFFFFFFu; }
 #ifdef __vita__
     restaurar_stencil();
@@ -961,6 +1092,9 @@ static void nv2a_gl_flip_i(void)
         if (fdd >= 0) { uint32_t off2; for (off2 = 0; off2 < 0x4000000u; off2 += 0x100000u) sceIoWrite(fdd, xb_ptr(off2), 0x100000u); sceIoClose(fdd); boot_log("MEMDUMP escrito"); } } }
     if ((gl_frames & 15u) == 12) { SceIoStat st5; if (gl_logtri < 1000 && RD32(0x567534) == 0x5678C8 && sceIoGetstat("ux0:data/burnout3/tris_siempre.on", &st5) >= 0) { gl_logtri = 3000000; boot_log("GLTRI --- registro continuo (frame %u)", gl_frames); } }
     if ((gl_frames & 15u) == 8) { SceIoStat st2; if (sceIoGetstat("ux0:data/burnout3/tris.on", &st2) >= 0) { sceIoRemove("ux0:data/burnout3/tris.on"); gl_logtri = 120; boot_log("GLTRI --- inicio (frame %u)", gl_frames); } }
+#ifdef B3_R36S
+    { static unsigned nfl_; if ((nfl_++ & 255u) == 0) { SceIoStat sq_; boot_log("FLIPDIAG gl_frames=%u llamadas=%u dibujos.on=%d", gl_frames, nfl_, sceIoGetstat("ux0:data/burnout3/dibujos.on", &sq_)); } }
+#endif
     if ((gl_frames & 15u) == 15) { SceIoStat sd; if (sceIoGetstat("ux0:data/burnout3/dibujos.on", &sd) >= 0) { sceIoRemove("ux0:data/burnout3/dibujos.on"); dg_log = 1; dg_log_ext = 1; dg_n = 0; boot_log("DIAGDIB armado en el fotograma %u", gl_frames); } } /*DIAG*/
     b3_menu_dibujar();      /* menú de pruebas (SELECT + L): antes de la captura a petición, para que salga en ella */
     if ((gl_frames & 15u) == 0) {      /* captura a petición: crear ux0:data/burnout3/captura.on (se borra al atender) */
@@ -1009,9 +1143,32 @@ static void nv2a_gl_flip_i(void)
             if (q_ != vs_) { vglWaitVblankStart(q_ ? GL_TRUE : GL_FALSE); vs_ = q_; boot_log("GL: espera al vblank %s (estado %X)", q_ ? "SÍ" : "no", RD32(0x567534u)); }
         }
 #endif
-        vglSwapBuffers(GL_FALSE); gl_ult_fase = 0; glDisable(GL_SCISSOR_TEST);
+#ifdef B3_R36S
+        {   extern void gh_area_pantalla(int, int); extern void vgl_area_pantalla(int, int);      /* (11-dic) render scale: the area this frame used */
+#ifdef B3_GLHILO_REC
+            gh_area_pantalla(pantalla_w, pantalla_h);
+#else
+            vgl_area_pantalla(pantalla_w, pantalla_h);
+#endif
+        }
+#endif
+        vglSwapBuffers(GL_FALSE);
+#ifdef B3_R36S
+        nat_precalentar_paso();
+#endif
+        gl_ult_fase = 0; glDisable(GL_SCISSOR_TEST);
         { extern volatile unsigned dib_sb; if (dib_sb) { glClearColor(0.f, 0.f, 0.f, 1.f); glClear(GL_COLOR_BUFFER_BIT); } }      /*DIAG: con una prueba de 'k' activa el fotograma parte de negro (los dibujos saltados no dejan restos)*/
         glEnable(GL_DEPTH_TEST); glDepthMask(GL_TRUE); glClear(GL_DEPTH_BUFFER_BIT); glDisable(GL_DEPTH_TEST); gl_t_swap += sceKernelGetProcessTimeWide() - q; }
+#ifdef B3_R36S
+    {   /* (11-dic) B3_ESCALA_TODO=1 (tests): the render scale applied to the whole frame instead (menus and HUD too): drawn in the lower-left
+         * part of the screen FBO, stretched by the present. Normally the scale applies to the race's scene surface only (escala_fx) */
+        extern int r36s_escala_pct(void); int p_ = r36s_escala_pct(), w_, h_; static int todo_ = -1;
+        if (todo_ < 0) todo_ = getenv("B3_ESCALA_TODO") != 0;
+        if (!esc_bw) { esc_bw = pantalla_w; esc_bh = pantalla_h; }
+        if (p_ < 100 && todo_) { w_ = (esc_bw * p_ / 100) & ~1; h_ = (esc_bh * p_ / 100) & ~1; } else { w_ = esc_bw; h_ = esc_bh; }
+        if (w_ != pantalla_w || h_ != pantalla_h) { pantalla_w = w_; pantalla_h = h_; glViewport(0, 0, pantalla_w, pantalla_h); boot_log("RES: todo el fotograma al %d%%: %dx%d (B3_ESCALA_TODO)", p_, w_, h_); }
+    }
+#endif
     gl_blend = gl_con_tex = -1; gl_bsf = gl_bdf = gl_beq = 0; gl_cull_k = 0xFFFFFFFFu; gl_tex_ligada = 0; gl_clip_x = 0xFFFFFFFFu;
 }
 int nv2a_gl_activo(void) { return gl_estado > 0; }
@@ -1029,5 +1186,19 @@ void gl_esperar_gpu(void)
 void nv2a_gl_servir(void) { if (gl_fin_pedido) { glFinish(); gl_fin_pedido = 0; } }
 
 /* GPU en su propio hilo: vitaGL/GXM se inicia en el hilo principal (iniciar en otro hilo apaga la consola) y después el hilo de GPU pasa a ser el dueño del contexto */
+#ifdef B3_R36S
+int nv2a_gl_hilo_preparar(void) { int r = gl_iniciar(); extern void vgl_soltar_contexto(void); if (r) vgl_soltar_contexto(); return r; }      /* EGL: el hilo de GPU lo toma después */
+#else
 int nv2a_gl_hilo_preparar(void) { return gl_iniciar(); }
-void nv2a_gl_hilo_tomar(void) { if (gl_estado > 0) { gl_hilo = sceKernelGetThreadId(); boot_log("GL: contexto en el hilo de GPU %X", (unsigned)gl_hilo); rg_arrancar(); } }
+#endif
+#ifdef B3_R36S
+void vgl_soltar_contexto(void), vgl_tomar_contexto(void);
+static void nv2a_gl_hilo_tomar_vita(void);
+void nv2a_gl_hilo_tomar(void) { if (gl_estado > 0) { vgl_tomar_contexto(); nv2a_gl_hilo_tomar_vita(); } }
+#endif
+#ifdef B3_R36S
+static void nv2a_gl_hilo_tomar_vita(void)
+#else
+void nv2a_gl_hilo_tomar(void)
+#endif
+{ if (gl_estado > 0) { gl_hilo = sceKernelGetThreadId(); boot_log("GL: contexto en el hilo de GPU %X", (unsigned)gl_hilo); rg_arrancar(); } }

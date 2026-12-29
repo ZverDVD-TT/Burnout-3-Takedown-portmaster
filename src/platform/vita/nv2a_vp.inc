@@ -130,7 +130,11 @@ static int vpg_generar(char *s, int cap, uint32_t inicio, uint32_t mask, const v
         case 10: EM("float4 sm = max(sa, sb);\n"); tm = 1; break;
         case 11: EM("float4 sm = float4(1.0, 1.0, 1.0, 1.0) - step(sb, sa);\n"); tm = 1; break;
         case 12: EM("float4 sm = step(sb, sa);\n"); tm = 1; break;
+#ifdef B3_R36S
+        case 13: EM("A0 = int(floor(sa.x));\n"); break;      /* (10-dic) GLSL has no C cast: "(int)" failed to compile the deformable cars (7291F35D), which then ran on the CPU (slow race starts) */
+#else
         case 13: EM("A0 = (int)floor(sa.x);\n"); break;
+#endif
         default: break;
         }
         switch (d->ilu) {
@@ -155,6 +159,13 @@ static int vpg_generar(char *s, int cap, uint32_t inicio, uint32_t mask, const v
     EM("float pw = o0.w; if (abs(pw) < 0.000001) pw = 1.0;\n");
     EM("float zn = o0.z * ZP.x + ZP.y;\n");      /* sin recortar: el recorte de la GPU necesita la z homogénea exacta (un clamp deja los vértices detrás de la cámara sobre el plano cercano y no se recortan) */
     EM("gl_Position = float4((o0.x * SC.x + SC.y) * pw, (o0.y * SC.z + SC.w) * pw, zn * pw, pw);\n");
+#ifdef B3_R36S
+    /* 929A8D0F (screen effect in the scene): its fog coordinate is 1/w of the input position (as the Vita's native variant 18 found);
+     * left at o5.x = 0 the effect was fully fogged and darkened the edges of the picture. pp929_niebla_orig.on: as before */
+    if (a && a->hash == 0x929A8D0Fu && !({ static int nf_ = -1; if (nf_ < 0) { SceIoStat stn_; nf_ = sceIoGetstat("ux0:data/burnout3/pp929_niebla_orig.on", &stn_) >= 0; } nf_; }))
+        EM("vCol = saturate(o3);\nvCol1 = saturate(o4);\nvUv = o9;\nvUv1 = o10;\nvUv2 = o11;\nvUv3 = o12;\nvFog = 1.0 / a0.w;\n}\n");
+    else
+#endif
     EM("vCol = saturate(o3);\nvCol1 = saturate(o4);\nvUv = o9;\nvUv1 = o10;\nvUv2 = o11;\nvUv3 = o12;\nvFog = o5.x;\n}\n");
 #undef EM
     return n;
@@ -187,7 +198,23 @@ static vpg_t *vpg_variante(uint32_t inicio, uint32_t hash, uint32_t mask, const 
             static int nl_; if (nl_++ < 10) boot_log("GPUVP programa %08X con ARL: camino CPU (arl_gpu.on para compilarlo)", hash); vpg_fallo++; return 0; }
     }
     src = (char *)malloc(24000); ln = vpg_generar(src, 24000, inicio, mask, a, g->pl, g->sg, g->nprov, g->dl, g->nd);
+#ifdef B3_R36S
+    if (ln && ENV_ON("B3_VPDUMP_CG") && (hash == 0x50538C96u || hash == 0x929A8D0Fu || hash == 0x76C3A05Fu || hash == 0x4A2C6BCDu || hash == 0x13346D86u || hash == 0x44D0D7A6u)) {      /*DIAG: opt-in dump (B3_VPDUMP_CG=1) */
+        char rr_[80]; SceUID fd_; snprintf(rr_, sizeof rr_, "ux0:data/burnout3/vp_%08X_%X.cg", hash, mask);
+        fd_ = sceIoOpen(rr_, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777); if (fd_ >= 0) { sceIoWrite(fd_, src, (unsigned)ln); sceIoClose(fd_); }
+        {   int q_; char kb_[300]; int o_ = 0; for (q_ = 0; q_ < a->nk && q_ < 24 && o_ < 280; q_++) o_ += snprintf(kb_ + o_, 12, " c%u", a->kmap[q_]); boot_log("VPSRC %08X mask=%X volcado; constantes:%s", hash, mask, kb_); } }
+#endif
     if (!ln) { boot_log("GPUVP programa %08X: no cabe el shader", hash); free(src); vpg_fallo++; return 0; }
+#ifdef B3_R36S
+    if (!ENV_ON("B3_VP_VETO")) {
+        vs = vpg_compilar(GL_CG_VERTEX_SHADER_EXT, src, "vértices");
+        if (!vs) { free(src); vpg_fallo++; return 0; }
+        g->vs = vs;
+        boot_log("GPUVP programa %08X inicio=%u atributos=%u por flujo=%d constantes=%d defecto=%d OK (shader %d bytes)", hash, inicio, mask, g->nprov, g->nk, g->nd, ln);
+        free(src); g->ok = 1; vpg_comp++;
+        return g;
+    }
+#endif
     {   /* VETO (16-nov): el compilador de shaders de la Vita puede tumbar el juego con algún programa (C2 con glCompileShader en el volcado al
          * empezar a haber choques). Antes de compilar se apunta qué programa es en vp_compilando.txt (y su fuente en vp_ultimo.cg); si el juego
          * cae a mitad, en el siguiente arranque ese programa pasa a vp_veto.txt y se dibuja por el camino de la CPU. */
@@ -239,7 +266,7 @@ static vpg_t *vpg_variante(uint32_t inicio, uint32_t hash, uint32_t mask, const 
 typedef struct { uint32_t ctl, stg, f0, f1, atest, fogon, ci[8], ai[8], co[8], ao[8]; } fsc_t;
 #define FSV_N 64
 #define VPP_N 256
-typedef struct { uint32_t clave; GLuint fs; int ok; } fsv_t;
+typedef struct { uint32_t clave; GLuint fs; int ok; fsc_t fc; } fsv_t;
 typedef struct { vpg_t *g; fsv_t *f; GLuint prog; GLint lK, lD, lSC, lZP, lCK, lTS, lFG, lFP; int ok; unsigned cv; float cK[(192 + 2 * VPG_RELL) * 4], cD[16 * 4], cSC[4], cZP[4], cCK[18 * 4], cTS[16], cFG[4], cFP[4]; } vpp_t;      /* cv/c*: últimos valores enviados a cada uniforme (los uniformes pertenecen al programa: no se reenvían si no cambian) */
 static fsv_t fsv[FSV_N]; static int fsv_n; static vpp_t vpp[VPP_N]; static int vpp_n;
 
@@ -629,8 +656,14 @@ volatile unsigned dib_sa, dib_sb, dib_sm = 1, dib_sr;   /*DIAG*/
 /* ---- caché de geometría en la GPU: el juego reenvía cada fotograma los mismos búferes de vértices (circuito, coches); vitaGL los copiaba enteros en cada dibujo indexado.
  * Cada región (dirección, bytes) se sube una vez a un VBO y se reutiliza mientras su contenido (suma de comprobación por muestreo) no cambie. */
 typedef struct { uint32_t base, bytes, firma, ult, frf, est; GLuint id; } vbc_t;      /* frf: fotograma (+1) en que se comprobó la firma; est: comprobaciones seguidas sin cambio */
+#ifdef B3_R36S
+#define VBC_N 512
+static uint32_t vbc_max_f(void) { static uint32_t v_; if (!v_) v_ = getenv("B3_CACHE_VITA") ? (10u << 20) : (24u << 20); return v_; }
+#define VBC_MAX vbc_max_f()
+#else
 #define VBC_N 256
 #define VBC_MAX (10u << 20)
+#endif
 #define VBC_MAX_UNO (3u << 20)
 static vbc_t vbc[VBC_N]; static uint32_t vbc_total; static int vbc_on = -1;
 unsigned vbc_hit, vbc_miss, vbc_cambio, vbc_expulsa, vbc_falla, vbc_vaciada;
@@ -742,8 +775,26 @@ static GLuint vbc_obtener(uint32_t base, uint32_t bytes, uint32_t *off)
 unsigned vpg_nodir[256];      /* formatos (tipo<<4|tam) que obligan a convertir los vértices en CPU */
 unsigned dg_why[8];      /*DIAG: motivos por los que gpu_vp_dibujar devuelve 0: 0 vpg_act, 1 objetivo, 2 iniciar, 3 dual, 4 primitiva*/
 /* transformación fija propia salvo con ux0:data/burnout3/ff_emulado.on (se relee cada ~2 s) */
+#ifdef __vita__
+#define NAT_SOLO_VITA 1
+#else
+#ifdef B3_R36S
+#define NAT_SOLO_VITA 1      /* R36S: con el renderizador propio, como la Vita */
+#else
+#define NAT_SOLO_VITA 0      /* sin renderizador propio (Mac) */
+#endif
+#endif
+#ifdef B3_R36S
+static int nat_pp_emulado(void) { static int v_ = -1; if (v_ < 0) { SceIoStat st_; v_ = sceIoGetstat("ux0:data/burnout3/pp_nativo.on", &st_) < 0; boot_log("POSPROCESO: %s", v_ ? "emulado" : "variantes propias (pp_nativo.on)"); } return v_; }
+#define NAT_SIN_PP nat_pp_emulado()      /* R36S: post-processing and scene composite emulated by default (the native variants made the race black before the depth-clear fix); pp_nativo.on: native */
+#else
+#define NAT_SIN_PP 0
+#endif
 static int nat_ff_activa(void)
 {
+#if !defined(__vita__) && !defined(B3_R36S)
+    return 0;      /* el renderizador propio (nv2a_nativo.inc) es solo de la Vita y el R36S: fuera de ellos todo va por la emulación */
+#endif
     static int v_ = 1; static unsigned long long t_; unsigned long long a_ = sceKernelGetProcessTimeWide();
     if (a_ - t_ > 2000000ull) { SceIoStat st_; t_ = a_; v_ = sceIoGetstat("ux0:data/burnout3/ff_emulado.on", &st_) < 0; }
     return v_;
@@ -788,25 +839,58 @@ static int gpu_vp_dibujar(int modo, uint32_t inicio_v, uint32_t cuenta)
             return 1; } }
     if (nverts < (prim >= 5 ? 3u : 2u) || nverts > 65535u) { vpg_r[nverts > 65535u ? 1 : 0]++; return 0; }
     xk_donde = 119; nv_sub = 119; hash = vpg_hash(pin); a = vpg_analizar(pin, hash); xk_donde = 120; nv_sub = 120;
+    {   /*DIAG (R36S) ux0:data/burnout3/salta_prog.txt: hashes de programas (hex) que no se dibujan; se relee cada 2 s */
+        static uint32_t sp_[16]; static int spn_; static unsigned long long spt_; unsigned long long sa_ = sceKernelGetProcessTimeWide(); int q_;
+        if (sa_ - spt_ > 2000000ull) { char b_[256]; int l_ = 0; SceUID fd_ = sceIoOpen("ux0:data/burnout3/salta_prog.txt", SCE_O_RDONLY, 0); spt_ = sa_; spn_ = 0;
+            if (fd_ >= 0) { l_ = sceIoRead(fd_, b_, sizeof b_ - 1); sceIoClose(fd_); } if (l_ < 0) l_ = 0; b_[l_] = 0;
+            { char *p_ = b_, *e_; while (*p_ && spn_ < 16) { unsigned long v_ = strtoul(p_, &e_, 16); if (e_ == p_) { p_++; continue; } sp_[spn_++] = (uint32_t)v_; p_ = e_; } } }
+        for (q_ = 0; q_ < spn_; q_++) if (sp_[q_] == hash) { if (modo == 1) nv.ni = 0; return 1; } }
     if (dg_camdiag) { extern void nat_camdiag_emu(void); nat_camdiag_emu(); }
     {   static int l2_; static unsigned long long l2t_; unsigned long long l2a_ = sceKernelGetProcessTimeWide();      /* (19-nov) nativo_linea2.on: 44D0D7A6 (solo a pantalla/escena) y F8798EE6 en línea */
         if (l2a_ - l2t_ > 2000000ull) { SceIoStat st_; l2t_ = l2a_; l2_ = sceIoGetstat("ux0:data/burnout3/emular_linea2.on", &st_) < 0; }
-        {   static int d2_; static unsigned long long d2t_; if (l2a_ - d2t_ > 2000000ull) { SceIoStat st_; d2t_ = l2a_; d2_ = sceIoGetstat("ux0:data/burnout3/nativo_2dlinea.on", &st_) >= 0; }
-            if (d2_ && modo == 0 && hash == 0x49376F23u && nverts <= 4096u && prim >= 5 && prim <= 8 && (R(0x1E94) & 3u) == 2u && !a->bad) {      /* 2D en línea: variante 21 (atributos por ranura) */
+        {   static int d2_; static unsigned long long d2t_; if (l2a_ - d2t_ > 2000000ull) { SceIoStat st_; d2t_ = l2a_; 
+#ifdef B3_R36S
+                d2_ = sceIoGetstat("ux0:data/burnout3/nativo_2dlinea.off", &st_) < 0;      /* (10-dic) R36S: on by default (HUD, menus checked) */
+#else
+                d2_ = sceIoGetstat("ux0:data/burnout3/nativo_2dlinea.on", &st_) >= 0;
+#endif
+            }
+            if (NAT_SOLO_VITA && d2_ && modo == 0 && hash == 0x49376F23u && nverts <= 4096u && prim >= 5 && prim <= 8 && (R(0x1E94) & 3u) == 2u && !a->bad) {      /* 2D en línea: variante 21 (atributos por ranura) */
                 extern void nat_var_inline_ext(int, const uint32_t *, uint32_t, uint32_t, uint32_t, const uint16_t *, int);
                 gl_orden_log("nat-2d-linea", hash, prim, nverts); nat_var_inline_ext(21, nv.palabras, nverts, wpv * 4u, (uint32_t)prim, a->kmap, a->nk); return 1; } }
-        if (l2_ && modo == 0 && (hash == 0xF8798EE6u || (hash == 0x44D0D7A6u && sup_pitch() == 0xA00u)) && nverts <= 4096u && prim >= 5 && prim <= 8 && (R(0x1E94) & 3u) == 2u && !a->bad) {
+        if (NAT_SOLO_VITA && l2_ && modo == 0 && (hash == 0xF8798EE6u || (hash == 0x44D0D7A6u && sup_pitch() == 0xA00u)
+#ifdef B3_R36S
+            || (hash == 0x0C99CD25u && !({ static int sx_ = -1; if (sx_ < 0) { SceIoStat stx_; sx_ = sceIoGetstat("ux0:data/burnout3/emular_chispas_linea.on", &stx_) >= 0; } sx_; }))      /* (11-dic) sparks / nitro sprites written straight into the stream: native variant 10 (as by DrawVerticesUP) */
+#endif
+            ) && nverts <= 4096u && prim >= 5 && prim <= 8 && (R(0x1E94) & 3u) == 2u && !a->bad) {
             extern void nat_var_inline_ext(int, const uint32_t *, uint32_t, uint32_t, uint32_t, const uint16_t *, int);
             gl_orden_log(hash == 0xF8798EE6u ? "nat-up4-linea" : "nat-up3-linea", hash, prim, nverts);
-            nat_var_inline_ext(hash == 0xF8798EE6u ? 14 : 13, nv.palabras, nverts, wpv * 4u, (uint32_t)prim, a->kmap, a->nk); return 1; } }
-    if (modo == 0 && (hash == 0x76C3A05Fu || hash == 0x929A8D0Fu) && nverts <= 4096u && prim >= 5 && prim <= 8 && (R(0x1E94) & 3u) == 2u && !a->bad) {      /* (18-nov) + 2D en línea (variante 21, atributos por ranura) y F8798EE6 en línea (variante 14, genérica) */      /* (18-nov) probado y DESHECHO: 49376F23 en línea trae otro orden de atributos (HUD y menús desaparecían) y 3A855C90 en línea usa otras constantes (cielo negro) */      /* (18-nov) posproceso y efecto 929A8D0F: variantes nativas (emular_pp.on para volver) */
+            nat_var_inline_ext(hash == 0xF8798EE6u ? 14 : hash == 0x0C99CD25u ? 10 : 13, nv.palabras, nverts, wpv * 4u, (uint32_t)prim, a->kmap, a->nk); return 1; } }
+#ifdef B3_R36S
+    /* R36S: 929A8D0F (screen effect in the scene, fog = 1/w) native by default: emulated, its fog stayed at 0 and the edges of the
+     * picture came out dark; the scene composite 76C3A05F stays emulated (native, the race was black). Native variant 18 draws black on GLES too: emulated by default (pp929_nativo.on: native) */
+    #define PP_NATIVO_ESTE ({ static int pn_ = -1; static unsigned long long pt_; unsigned long long pa_ = sceKernelGetProcessTimeWide(); if (pn_ < 0 || pa_ - pt_ > 2000000ull) { SceIoStat stp_; int o_ = pn_; pt_ = pa_; pn_ = sceIoGetstat("ux0:data/burnout3/pp_nativo.off", &stp_) < 0; if (o_ != pn_) boot_log("POSPROCESO: %s", pn_ ? "nativo (929A8D0F, 76C3A05F, 4A2C6BCD, 13346D86)" : "emulado"); } pn_; })      /* (10-dic) R36S: the four post passes native by default (exact copies of the game's vertex programs); pp_nativo.off: emulated (re-read every 2 s) */
+#else
+    #define PP_NATIVO_ESTE (!NAT_SIN_PP)
+#endif
+    if (NAT_SOLO_VITA && PP_NATIVO_ESTE && modo == 0 && (hash == 0x76C3A05Fu || hash == 0x929A8D0Fu
+#ifdef B3_R36S
+        || hash == 0x4A2C6BCDu || hash == 0x13346D86u
+#endif
+        ) && nverts <= 4096u && prim >= 5 && prim <= 8 && (R(0x1E94) & 3u) == 2u && !a->bad) {      /* (18-nov) + 2D en línea (variante 21, atributos por ranura) y F8798EE6 en línea (variante 14, genérica) */      /* (18-nov) probado y DESHECHO: 49376F23 en línea trae otro orden de atributos (HUD y menús desaparecían) y 3A855C90 en línea usa otras constantes (cielo negro) */      /* (18-nov) posproceso y efecto 929A8D0F: variantes nativas (emular_pp.on para volver) */
         static int ep_ = -1; static unsigned long long et_; unsigned long long ea_ = sceKernelGetProcessTimeWide();
         if (ep_ < 0 || ea_ - et_ > 2000000ull) { SceIoStat st_; et_ = ea_; ep_ = sceIoGetstat("ux0:data/burnout3/emular_pp.on", &st_) >= 0; }
         if (!ep_) { extern void nat_var_inline_ext(int, const uint32_t *, uint32_t, uint32_t, uint32_t, const uint16_t *, int);
-            int v_ = hash == 0x76C3A05Fu ? 17 : 18;
+            int v_ = hash == 0x76C3A05Fu ? 17 : hash == 0x929A8D0Fu ? 18 : hash == 0x4A2C6BCDu ? 22 : 23;
             gl_orden_log(v_ == 17 ? "nat-pp" : v_ == 18 ? "nat-929" : v_ == 0 ? "nat-2d-linea" : "nat-fx1-linea", hash, prim, nverts);
             nat_var_inline_ext(v_, nv.palabras, nverts, wpv * 4u, (uint32_t)prim, a->kmap, a->nk); return 1; } }
     gl_orden_log(modo == 0 ? "emu-linea" : modo == 1 ? "emu-idx" : "emu-arr", hash, prim, nverts);
+#ifdef B3_R36S
+    if (hash == 0x58551305u) {
+        static unsigned d58_;
+        if (d58_ < 5u) { d58_++; boot_log("VP585 #%u modo=%d prim=%d nv=%u pin=%u e94=%X p0=%u t0=%u s0=%u p3=%u t3=%u s3=%u p9=%u t9=%u s9=%u b0=%X b3=%X b9=%X", d58_, modo, prim, nverts, pin, R(0x1E94), paso[0], tipo[0], tam[0], paso[3], tipo[3], tam[3], paso[9], tipo[9], tam[9], base[0], base[3], base[9]); }
+    }
+#endif
     nat_ffl_vaciar();      /* (30-nov) sigue por la emulación: el lote pendiente de la transformación fija va antes */
     {   /* CENSO EMULADO (18-nov): qué programas de vértices siguen pasando por la emulación, con cuántos dibujos y vértices (cada 10 s, en carrera) */
         static uint32_t ch_[24], cd_[24], cv_[24], cm_[24]; static int cn_; static unsigned long long ct_; int q_;
@@ -831,7 +915,13 @@ static int gpu_vp_dibujar(int modo, uint32_t inicio_v, uint32_t cuenta)
         static int adr_ = -1; if (adr_ < 0) { SceIoStat st_; adr_ = sceIoGetstat("ux0:data/burnout3/arl_directo.on", &st_) >= 0; }
         if (!adr_ && !(modo == 1 && vbc_on != 0 && arlc_on())) directo = 0; }      /* (30-nov) con la caché exacta (arlc) se leen copiadas en VBO */
     vpg_t_a += PNOW() - t0; vpg_tq = PNOW(); xk_donde = 121; nv_sub = 121;      /*DIAG perfil*/
-    {   static int ncl = -1; if (ncl < 0) { SceIoStat st; ncl = sceIoGetstat("ux0:data/burnout3/sin_recorte.on", &st) >= 0; }
+    {   static int ncl = -1; if (ncl < 0) { SceIoStat st;
+#ifdef B3_R36S
+            ncl = !getenv("B3_CON_RECORTE") && sceIoGetstat("ux0:data/burnout3/con_recorte.on", &st) < 0;      /* (21-dic) Mali-G31 clips in homogeneous clip space; verified clean in m8_vp_ibc_noclip_{town,forest}.png */
+#else
+            ncl = sceIoGetstat("ux0:data/burnout3/sin_recorte.on", &st) >= 0;
+#endif
+            boot_log("GPUVP: recorte cercano en CPU %s", ncl ? "apagado (GPU)" : "activo"); }
         if (!ncl && !cl_reentrada && prim >= 5 && (R(0x30C) & 1u) && nverts >= 3 && (modo != 1 || maxidx < 65535u)) {      /* geometría 3D (con prueba de profundidad): recorte contra el plano cercano */
             static uint32_t *ent; static size_t ent_cap; clc_t cc; uint32_t nid, ii; uint8_t pl_c[16]; int np_c = 0, r; const uint32_t *ent_p;
             for (k = 0; k < 16; k++) if (((prov & a->lee) >> k) & 1u) pl_c[np_c++] = (uint8_t)k;      /* mismo orden que g->pl cuando todo va convertido a float4 */
@@ -1102,10 +1192,10 @@ static int gpu_vp_dibujar(int modo, uint32_t inicio_v, uint32_t cuenta)
     } else vpg_directos++;
     xk_donde = 129; nv_sub = 129;
     {   /* índices de 16 bits cuando hacen falta (índices del juego o cuadriláteros) */
-        uint32_t ni = 0; int usa_idx = 0, ind = modo == 1 && directo, lista_dbg = 0;
+        uint32_t ni = 0; int usa_idx = 0, ind = modo == 1 && directo, lista_dbg = 0; GLuint vp_ibo = 0;
         if (clip_hecho) { ni = cl_ni; usa_idx = 1; }
         else if (ind || prim == 8) {      /* con atributos convertidos el buffer ya va en orden de dibujo: sus índices son secuenciales, no los del juego */
-            size_t cap = (size_t)(ind ? nverts : nverts / 4 * 6) * 2u + 16u; uint32_t q;
+            size_t cap = (size_t)(ind ? nverts : nverts / 4 * 6) * 2u + 16u; uint32_t q, ih_ = 2166136261u;
             if (cap > vpg_i16_cap) { free(vpg_i16); vpg_i16_cap = cap + 4096; vpg_i16 = (uint16_t *)malloc(vpg_i16_cap * sizeof(uint16_t)); }
             usa_idx = 1;
             if (prim == 8) { for (q = 0; q + 3 < nverts; q += 4) { uint32_t i0 = ind ? nv.indices[q] : q, i1 = ind ? nv.indices[q + 1] : q + 1, i2 = ind ? nv.indices[q + 2] : q + 2, i3 = ind ? nv.indices[q + 3] : q + 3;
@@ -1114,7 +1204,51 @@ static int gpu_vp_dibujar(int modo, uint32_t inicio_v, uint32_t cuenta)
                 if ((size_t)(nverts * 3u) * 2u + 16u > vpg_i16_cap * 2u) { free(vpg_i16); vpg_i16_cap = (size_t)nverts * 3u + 4096u; vpg_i16 = (uint16_t *)malloc(vpg_i16_cap * sizeof(uint16_t)); }
                 for (q = 0; q + 2 < nverts; q++) { uint32_t a0 = nv.indices[q], a1 = nv.indices[q + 1], a2 = nv.indices[q + 2]; if (q & 1) { vpg_i16[ni++] = (uint16_t)a1; vpg_i16[ni++] = (uint16_t)a0; } else { vpg_i16[ni++] = (uint16_t)a0; vpg_i16[ni++] = (uint16_t)a1; } vpg_i16[ni++] = (uint16_t)a2; }
                 lista_dbg = 1; }
-            else { for (q = 0; q < nverts; q++) vpg_i16[ni++] = (uint16_t)nv.indices[q]; }
+            else {
+                for (q = 0; q < nverts; q++) { uint16_t v_ = (uint16_t)nv.indices[q]; vpg_i16[ni++] = v_; ih_ = (ih_ ^ v_) * 16777619u; }
+#ifdef B3_R36S
+                /* (21-dic) Exact u16 IBO cache for GPUVP indexed direct draws (58551305: ~52k draws/10s went through client-memory vpg_i16!).
+                 * Verified with memcmp so zero collisions; cleared on screen change. Off switch: B3_SIN_VP_IBC=1 */
+                if (ni >= 3u && ni <= 4096u) {
+                    static int vi_on = -1;
+                    if (vi_on < 0) { vi_on = !getenv("B3_SIN_VP_IBC"); boot_log("GPUVP: caché de índices (IBO) %s", vi_on ? "SÍ" : "no"); }
+                    if (vi_on) {
+                        enum { VI_N = 1024 };
+                        typedef struct { GLuint ibo; uint32_t hash, ni, ult; uint16_t *dat, cap; } vi_t;
+                        static vi_t *vi_tab; static uint32_t vi_est = 0xFFFFFFFFu; static unsigned vi_hit, vi_mis, vi_ev; static unsigned long long vi_t0;
+                        uint32_t est_ = RD32(0x567534u), sl_, k_; vi_t *e_ = 0, *lib_ = 0; unsigned fr_ = gl_frames_diag();
+                        if (!vi_tab) vi_tab = (vi_t *)calloc(VI_N, sizeof(vi_t));
+                        if (vi_tab && est_ != vi_est) { vi_est = est_; for (k_ = 0; k_ < VI_N; k_++) if (vi_tab[k_].ibo) { glDeleteBuffers(1, &vi_tab[k_].ibo); vi_tab[k_].ibo = 0; vi_tab[k_].ni = 0; } }
+                        if (vi_tab) {
+                            sl_ = (ih_ ^ (ni * 40503u)) & (VI_N - 1u);
+                            for (k_ = 0; k_ < 4u; k_++) { vi_t *c_ = &vi_tab[(sl_ + k_) & (VI_N - 1u)];
+                                if (c_->ibo && c_->hash == ih_ && c_->ni == ni && c_->dat && !memcmp(c_->dat, vpg_i16, (size_t)ni * 2u)) { e_ = c_; break; }
+                                if (!lib_ && (!c_->ibo || c_->ult + 120u < fr_)) lib_ = c_; }
+                            if (e_) { e_->ult = fr_; vp_ibo = e_->ibo; vi_hit++; }
+                            else {
+                                if (!lib_) { unsigned vj_ = 0xFFFFFFFFu; for (k_ = 0; k_ < 4u; k_++) { vi_t *c_ = &vi_tab[(sl_ + k_) & (VI_N - 1u)]; if (c_->ult < vj_) { vj_ = c_->ult; lib_ = c_; } } }
+                                if (lib_) {
+                                    if (lib_->cap < ni) { uint16_t *nd_ = (uint16_t *)realloc(lib_->dat, (size_t)ni * 2u); if (nd_) { lib_->dat = nd_; lib_->cap = (uint16_t)ni; } }
+                                    if (lib_->dat && lib_->cap >= ni) {
+                                        if (!lib_->ibo) glGenBuffers(1, &lib_->ibo);
+                                        if (lib_->ibo) {
+                                            if (lib_->ni) vi_ev++;
+                                            memcpy(lib_->dat, vpg_i16, (size_t)ni * 2u);
+                                            lib_->hash = ih_; lib_->ni = ni; lib_->ult = fr_;
+                                            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, lib_->ibo);
+                                            glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)ni * 2u), vpg_i16, GL_STATIC_DRAW);
+                                            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+                                            vp_ibo = lib_->ibo; vi_mis++;
+                                        }
+                                    }
+                                }
+                            }
+                            { unsigned long long a_ = nat_reloj_lento(); if (a_ - vi_t0 > 10000000ull) { vi_t0 = a_; boot_log("VP_IBC/10s aciertos=%u nuevos=%u reemplazos=%u", vi_hit, vi_mis, vi_ev); vi_hit = vi_mis = vi_ev = 0; } }
+                        }
+                    }
+                }
+#endif
+            }
         }
         static float c_ts[16], c_ck[18 * 4], c_fg[4], c_fp[4], c_sc[4]; static int c_ok, c_sin = -1; int limpio;
         if (c_sin < 0) c_sin = ENV_ON("B3_SINCACHEEST");      /* env_B3_SINCACHEEST.on: sin la caché de estado (comparación A/B) */
@@ -1128,6 +1262,18 @@ static int gpu_vp_dibujar(int modo, uint32_t inicio_v, uint32_t cuenta)
             for (es = 0; es < 4; es++) { ts[4 * es] = ts[4 * es + 1] = 1.f; ts[4 * es + 2] = ts[4 * es + 3] = 0.f; }
             for (es = 0; es < 4; es++) if (se >> es & 1u) { gl_tex_t *e = gl_ligar_etapa((int)es); if (e && e->lineal) { ts[4 * es] = 1.f / (float)e->w; ts[4 * es + 1] = 1.f / (float)e->h; } if (e && e->volteada) { ts[4 * es + 2] = 1.f; if (ENV_ON("B3_XF")) ts[4 * es + 3] = 1.f; } }      /*DIAG: espejo horizontal de las texturas de superficies fuera de pantalla*/
             vpg_u[0] += PNOW() - q2; { unsigned long long qa_ = PNOW(); fs_const(ck, fg, fp); vpg_u[1] += PNOW() - qa_; }
+#ifdef B3_R36S
+            {   /*DIAG505 (R36S): render state of 50538C96 and 7291F35D (race start) */ static unsigned d5_; if ((hash == 0x50538C96u || hash == 0x7291F35Du) && d5_ < 12 && (gl_frames_diag() % 30u) == 0u) { char fsb5_[6000]; d5_++;
+                boot_log("DIAG505 prog=%08X dst=%X clip=%ux%u rt=%d nv=%u prim=%d modo=%d cull=%u/%X blend=%u/%X/%X ztest=%u zf=%X zw=%u cmask=%X sten=%X/%X/%X/%X ctl=%X stg=%X tex0=%X/%X ci0=%08X co0=%08X f0=%08X f1=%08X c0=%08X",
+                    hash, R(0x210) & NV_RAM, R(0x200) >> 16, R(0x204) >> 16, gl_rt_act ? (gl_rt_act->cara ? 2 : 1) : 0, nverts, prim, modo, R(0x308) & 1u, R(0x30C), R(0x304) & 1u, R(0x344), R(0x348), R(0x30C) & 1u, R(0x354), R(0x35C) & 1u, R(0x358), R(0x32C), R(0x330), R(0x334), R(0x338), fc.ctl, fc.stg, R(0x1B00) & NV_RAM, R(0x1B04), fc.ci[0], fc.co[0], fc.f0, fc.f1, R(0xA60));
+                if (d5_ <= 2 && fs_gen(fsb5_, sizeof fsb5_, &fc)) vpg_log_largo("DIAG505 FS", fsb5_); } }
+            {   /*DIAG929 (R36S): full combiner/texture state of the blur passes, once a few times in the race */
+                static unsigned d9_; if ((hash == 0x929A8D0Fu || hash == 0x76C3A05Fu) && d9_ < 9 && RD32(0x567534) == 0x567560u && (gl_frames_diag() % 120u) < 3u) { char fsb_[6000]; int q9_; d9_++;
+                    boot_log("DIAG929 prog=%08X dst=%X clip=%ux%u ctl=%X stg=%X f0=%08X f1=%08X fin=%08X,%08X ci=%08X,%08X,%08X,%08X ai=%08X,%08X,%08X,%08X co=%08X,%08X,%08X,%08X ao=%08X,%08X,%08X,%08X c0=%08X,%08X c1=%08X,%08X",
+                        hash, R(0x210) & NV_RAM, R(0x200) >> 16, R(0x204) >> 16, fc.ctl, fc.stg, fc.f0, fc.f1, R(0x1E20), R(0x1E24), fc.ci[0], fc.ci[1], fc.ci[2], fc.ci[3], fc.ai[0], fc.ai[1], fc.ai[2], fc.ai[3], fc.co[0], fc.co[1], fc.co[2], fc.co[3], fc.ao[0], fc.ao[1], fc.ao[2], fc.ao[3], R(0xA60), R(0xA64), R(0xA80), R(0xA84));
+                    for (q9_ = 0; q9_ < 4; q9_++) boot_log("DIAG929  etapa%d tex o=%X f=%X ctl=%X rect=%X ts=(%g %g %g %g) se=%u", q9_, R(0x1B00 + 0x40 * q9_) & NV_RAM, R(0x1B04 + 0x40 * q9_), R(0x1B0C + 0x40 * q9_), R(0x1B1C + 0x40 * q9_), ts[4 * q9_], ts[4 * q9_ + 1], ts[4 * q9_ + 2], ts[4 * q9_ + 3], (se >> q9_) & 1u);
+                    if (d9_ <= 3 && fs_gen(fsb_, sizeof fsb_, &fc)) vpg_log_largo("DIAG929 FS", fsb_); } }
+#endif
             sc[0] = 2.f / (rx - lx); sc[1] = -2.f * lx / (rx - lx) - 1.f; sc[2] = -2.f / (float)GL_ALTO; sc[3] = 1.f + 2.f * (float)GL_Y0 / (float)GL_ALTO;      /* rellenar_alto.on: ver GL_Y0 */
             if (gl_rt_act) { sc[0] = 2.f / (float)gl_rt_act->w; sc[1] = -1.f; sc[2] = -2.f / (float)gl_rt_act->h; sc[3] = 1.f; }
             memcpy(c_ts, ts, sizeof ts); memcpy(c_ck, ck, sizeof ck); memcpy(c_fg, fg, 16); memcpy(c_fp, fp, 16); memcpy(c_sc, sc, 16); c_ok = 1; nv_est_sucio = 0; }
@@ -1177,33 +1323,57 @@ static int gpu_vp_dibujar(int modo, uint32_t inicio_v, uint32_t cuenta)
                     if (ok) usa_vbo = 1; else { memset(gid, 0, sizeof gid); vbc_falla++; }
                 }
                 (void)usa_vbo;
+                GLuint ab_cur = 0;
                 for (j = 0; j < g->nprov; j++) {
                 if (g->sg[j] && gid[j]) {
                     uint32_t kk = g->pl[j], t_ = tipo[kk], m_ = tam[kk]; const void *of = (const void *)(uintptr_t)goff[j];
-                    glBindBuffer(GL_ARRAY_BUFFER, gid[j]);
+                    if (ab_cur != gid[j]) { glBindBuffer(GL_ARRAY_BUFFER, gid[j]); ab_cur = gid[j]; }
                     if (t_ == 2) glVertexAttribPointer((GLuint)j, (GLint)m_, GL_FLOAT, GL_FALSE, (GLsizei)paso[kk], of);
                     else if (t_ == 0 || t_ == 4 || t_ == 6) glVertexAttribPointer((GLuint)j, 4, GL_UNSIGNED_BYTE, GL_TRUE, (GLsizei)paso[kk], of);
                     else glVertexAttribPointer((GLuint)j, (GLint)m_, GL_SHORT, t_ == 1 ? GL_TRUE : GL_FALSE, (GLsizei)paso[kk], of);
-                    glBindBuffer(GL_ARRAY_BUFFER, 0);
-                } else
-                if (!g->sg[j]) glVertexAttribPointer((GLuint)j, 4, GL_FLOAT, GL_FALSE, (GLsizei)(g->nprov * 16), (clip_hecho ? cl_ov : vpg_buf) + j * 4);
-                else {
-                    uint32_t kk = g->pl[j], t_ = tipo[kk], m_ = tam[kk]; const uint8_t *p0; GLsizei st;
-                    if (modo == 0) { p0 = (const uint8_t *)nv.palabras + 4u * off[kk]; st = (GLsizei)(4u * wpv); }
-                    else { p0 = (const uint8_t *)xb_ptr((base[kk] + (modo == 2 ? inicio_v * paso[kk] : 0u)) & NV_RAM); st = (GLsizei)paso[kk]; }
-                    if (t_ == 2) glVertexAttribPointer((GLuint)j, (GLint)m_, GL_FLOAT, GL_FALSE, st, p0);
-                    else if (t_ == 0 || t_ == 4 || t_ == 6) glVertexAttribPointer((GLuint)j, 4, GL_UNSIGNED_BYTE, GL_TRUE, st, p0);
-                    else glVertexAttribPointer((GLuint)j, (GLint)m_, GL_SHORT, t_ == 1 ? GL_TRUE : GL_FALSE, st, p0);
+                } else {
+                    if (ab_cur) { glBindBuffer(GL_ARRAY_BUFFER, 0); ab_cur = 0; }
+                    if (!g->sg[j]) glVertexAttribPointer((GLuint)j, 4, GL_FLOAT, GL_FALSE, (GLsizei)(g->nprov * 16), (clip_hecho ? cl_ov : vpg_buf) + j * 4);
+                    else {
+                        uint32_t kk = g->pl[j], t_ = tipo[kk], m_ = tam[kk]; const uint8_t *p0; GLsizei st;
+                        if (modo == 0) { p0 = (const uint8_t *)nv.palabras + 4u * off[kk]; st = (GLsizei)(4u * wpv); }
+                        else { p0 = (const uint8_t *)xb_ptr((base[kk] + (modo == 2 ? inicio_v * paso[kk] : 0u)) & NV_RAM); st = (GLsizei)paso[kk]; }
+                        if (t_ == 2) glVertexAttribPointer((GLuint)j, (GLint)m_, GL_FLOAT, GL_FALSE, st, p0);
+                        else if (t_ == 0 || t_ == 4 || t_ == 6) glVertexAttribPointer((GLuint)j, 4, GL_UNSIGNED_BYTE, GL_TRUE, st, p0);
+                        else glVertexAttribPointer((GLuint)j, (GLint)m_, GL_SHORT, t_ == 1 ? GL_TRUE : GL_FALSE, st, p0);
+                    }
                 }
                 if (!((gl_va_en >> j) & 1u)) { glEnableVertexAttribArray((GLuint)j); gl_va_en |= 1u << j; }
             }
+            if (ab_cur) glBindBuffer(GL_ARRAY_BUFFER, 0);
             for (j = g->nprov; j < 16; j++) if ((gl_va_en >> j) & 1u) { glDisableVertexAttribArray((GLuint)j); gl_va_en &= ~(1u << j); }      /* las que sobran del dibujo anterior se apagan ahora */
             }
             q3 = PNOW(); vpg_t_unif += q3 - q2; vpg_u[3] += q3 - vpg_uq; xk_donde = 114; nv_sub = 114;
             if (dz) { glEnable(GL_DEPTH_TEST); gm = R(0x354); glDepthFunc(gm >= 0x200u && gm <= 0x207u ? gm : GL_LEQUAL); glDepthMask((R(0x35C) & 1u) ? GL_TRUE : GL_FALSE); }
             {   GLenum md = (clip_hecho || lista_dbg) ? GL_TRIANGLES : prim == 2 ? GL_LINES : prim == 3 ? GL_LINE_LOOP : prim == 4 ? GL_LINE_STRIP : (prim == 5 || prim == 8) ? GL_TRIANGLES : (prim == 6 || prim == 9) ? GL_TRIANGLE_STRIP : GL_TRIANGLE_FAN;
+#ifdef B3_R36S
+                if (usa_idx && vp_ibo) {
+                    if (ni) { glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, vp_ibo); glDrawElements(md, (GLsizei)ni, GL_UNSIGNED_SHORT, (const void *)0); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0); }
+                } else {
+                    if (usa_idx && ni) {
+                        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+                        glDrawElements(md, (GLsizei)ni, GL_UNSIGNED_SHORT, clip_hecho ? cl_oi : vpg_i16);
+                    } else if (!usa_idx) glDrawArrays(md, 0, (GLsizei)(md == GL_TRIANGLES ? nverts - nverts % 3 : md == GL_LINES ? (nverts & ~1u) : nverts));
+                }
+#else
                 if (usa_idx) { if (ni) glDrawElements(md, (GLsizei)ni, GL_UNSIGNED_SHORT, clip_hecho ? cl_oi : vpg_i16); }
-                else glDrawArrays(md, 0, (GLsizei)(md == GL_TRIANGLES ? nverts - nverts % 3 : md == GL_LINES ? (nverts & ~1u) : nverts)); }
+                else glDrawArrays(md, 0, (GLsizei)(md == GL_TRIANGLES ? nverts - nverts % 3 : md == GL_LINES ? (nverts & ~1u) : nverts));
+#endif
+#ifdef B3_R36S
+                {   static GLuint lp_, lhash_; static unsigned lti_, ldz_, lmd_, lsame_, lsame_h_, ltot_; static unsigned long long lt0_;
+                    GLuint ti_ = gl_con_tex > 0 ? gl_tex_ligada : 0u;
+                    ltot_++;
+                    if (pp->prog == lp_ && ti_ == lti_ && limpio && (unsigned)dz == ldz_ && (unsigned)md == lmd_) lsame_++;
+                    if (hash == lhash_ && pp->prog == lp_) lsame_h_++;
+                    lp_ = pp->prog; lhash_ = hash; lti_ = ti_; ldz_ = (unsigned)dz; lmd_ = (unsigned)md;
+                    { unsigned long long a_ = nat_reloj_lento(); if (a_ - lt0_ > 10000000ull) { lt0_ = a_; boot_log("VP_DUP/10s total=%u mismo_estado=%u (%.1f%%) mismo_prog_vp=%u", ltot_, lsame_, ltot_ ? 100.0 * lsame_ / ltot_ : 0.0, lsame_h_); ltot_ = lsame_ = lsame_h_ = 0; } } }
+#endif
+            }
             vpg_t_draw += PNOW() - q3; xk_donde = 101; nv_sub = 101;
             if (dz) { glDisable(GL_DEPTH_TEST); glDepthMask(GL_TRUE); }
         }

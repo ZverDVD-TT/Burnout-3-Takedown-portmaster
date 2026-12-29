@@ -75,6 +75,8 @@ static struct {
     int inicio;
     uint32_t dibujos, triangulos, metodos, inicios, fines;
 } nv;
+uint32_t *const nv2a_regs = nv.r;      /* (11-dic) for the decoder fast path in xkernel.c (nv_poll) */
+int nv2a_dk_salta;      /* INM2: words skipped until End (the fast path must not run then) */
 
 #define R(m) (nv.r[(m) >> 2])
 extern volatile int xk_diagp;      /* interruptor de diagnósticos pesados (diag.on) */
@@ -112,6 +114,46 @@ static int tex_lineal, tex_stage; static int tex_en_comb(void);      /* tex_stag
 extern void boot_log(const char *, ...);
 /* DIAG (21-nov): con gpu_perf.on, TEXDECO/10s da el coste de convertir texturas por formato */
 extern int xk_gp_on;
+#ifdef B3_R36S
+/* (21-dic) Swap A<->B and X<->Y icons in Global.txd's Buttons atlas (and A_Button/B_Button) when SWAP A/B X/Y is active,
+ * so the menu prompt legend matches the physical buttons (e.g. R36S: B to accept, A to go back). Off: B3_SIN_SWAP_ICONOS=1 */
+int r36s_swap_reup = 0;
+static void swap_iconos_boton(uint32_t off, int w, int h, int cf, int nbx, int nby)
+{
+    static int off_ = -1, a_ok = 0, b_ok = 0, reup_hecho = 0;
+    static uint8_t btn_a_px[32 * 32 * 4], btn_b_px[32 * 32 * 4];
+    extern int r36s_ctl_swap;
+    if (cf != 0x0F || !((w == 128 && h == 64) || (w == 32 && h == 32))) return;
+    if (off_ < 0) off_ = getenv("B3_SIN_SWAP_ICONOS") != 0;
+    if (off_) return;
+    uint32_t nb = (uint32_t)(nbx * nby * 16), fh = 2166136261u, qi;
+    if ((off & NV_RAM) + nb > 0x4000000u) return;
+    const uint8_t *raw = (const uint8_t *)xb_ptr(off & NV_RAM);
+    for (qi = 0; qi < nb; qi++) fh = (fh ^ raw[qi]) * 16777619u;
+    if (w == 128 && h == 64 && fh == 0x09BBA29Fu && r36s_ctl_swap) {
+        int y_; uint32_t tmp[32];
+        for (y_ = 0; y_ < 32; y_++) {
+            uint32_t *row = (uint32_t *)(tex_pix + (size_t)y_ * 128u * 4u);
+            memcpy(tmp, row, 32 * 4); memcpy(row, row + 32, 32 * 4); memcpy(row + 32, tmp, 32 * 4);
+            memcpy(tmp, row + 64, 32 * 4); memcpy(row + 64, row + 96, 32 * 4); memcpy(row + 96, tmp, 32 * 4);
+        }
+    } else if (w == 32 && h == 32 && fh == 0x4324CB8Eu) {
+        int era_nuevo = !a_ok;
+        memcpy(btn_a_px, tex_pix, sizeof btn_a_px); a_ok = 1;
+        if (r36s_ctl_swap && b_ok) {
+            memcpy(tex_pix, btn_b_px, sizeof btn_b_px);
+            if (era_nuevo && !reup_hecho) { r36s_swap_reup = 1; reup_hecho = 1; }
+        }
+    } else if (w == 32 && h == 32 && fh == 0x1E3CEDC2u) {
+        int era_nuevo = !b_ok;
+        memcpy(btn_b_px, tex_pix, sizeof btn_b_px); b_ok = 1;
+        if (r36s_ctl_swap && a_ok) {
+            memcpy(tex_pix, btn_a_px, sizeof btn_a_px);
+            if (era_nuevo && !reup_hecho) { r36s_swap_reup = 1; reup_hecho = 1; }
+        }
+    }
+}
+#endif
 static void decodificar_textura_i(uint32_t off, uint32_t fm, uint32_t pal);
 static void decodificar_textura(uint32_t off, uint32_t fm, uint32_t pal)
 {
@@ -144,7 +186,11 @@ static void decodificar_textura_i(uint32_t off, uint32_t fm, uint32_t pal)
     if ((cf == 0x0C || cf == 0x0E || cf == 0x0F) && w >= 4 && h >= 4 && tex_pix) {
         /* (21-nov) DXT1/3/5 rápido: mismas fórmulas enteras que el camino general (resultado idéntico), paleta de 4 colores de 32 bits por
          * bloque y filas de 4 píxeles escritas como palabras. Era hasta un 38 % del hilo de la GPU al cargar zonas nuevas */
-        static uint8_t e5_[32], e6_[64]; static int ini_; int bs = cf == 0x0C ? 8 : 16, nbx = w / 4, nby = h / 4, bx, by, i;
+        static uint8_t e5_[32], e6_[64]; static int ini_, tex_es_sc = -1; int bs = cf == 0x0C ? 8 : 16, nbx = w / 4, nby = h / 4, bx, by, i;
+        if (tex_es_sc < 0) tex_es_sc = ENV_ON("B3_TEX_ESCALAR");
+#define B3_DIV3(x) (tex_es_sc ? ((uint32_t)(x) / 3u) : (((uint32_t)(x) * 21846u) >> 16))
+#define B3_DIV5(x) (tex_es_sc ? ((uint32_t)(x) / 5u) : (((uint32_t)(x) * 13108u) >> 16))
+#define B3_DIV7(x) (tex_es_sc ? ((uint32_t)(x) / 7u) : (((uint32_t)(x) * 37450u) >> 18))
         if (!ini_) { for (i = 0; i < 32; i++) e5_[i] = (uint8_t)(i * 255 / 31); for (i = 0; i < 64; i++) e6_[i] = (uint8_t)(i * 255 / 63); ini_ = 1; }
         for (by = 0; by < nby; by++) {
             const uint8_t *blq = (const uint8_t *)xb_ptr((off + (uint32_t)(by * nbx) * (uint32_t)bs) & NV_RAM);
@@ -155,8 +201,8 @@ static void decodificar_textura_i(uint32_t off, uint32_t fm, uint32_t pal)
                 uint8_t alfa[16];
                 pal[0] = (uint32_t)r0 | (uint32_t)g0 << 8 | (uint32_t)b0 << 16; pal[1] = (uint32_t)r1 | (uint32_t)g1 << 8 | (uint32_t)b1 << 16;
                 if (c0 > c1 || bs == 16) {
-                    pal[2] = (uint32_t)((2 * r0 + r1) / 3) | (uint32_t)((2 * g0 + g1) / 3) << 8 | (uint32_t)((2 * b0 + b1) / 3) << 16;
-                    pal[3] = (uint32_t)((r0 + 2 * r1) / 3) | (uint32_t)((g0 + 2 * g1) / 3) << 8 | (uint32_t)((b0 + 2 * b1) / 3) << 16;
+                    pal[2] = B3_DIV3(2 * r0 + r1) | (B3_DIV3(2 * g0 + g1) << 8) | (B3_DIV3(2 * b0 + b1) << 16);
+                    pal[3] = B3_DIV3(r0 + 2 * r1) | (B3_DIV3(g0 + 2 * g1) << 8) | (B3_DIV3(b0 + 2 * b1) << 16);
                     if (bs == 8) { pal[0] |= 0xFF000000u; pal[1] |= 0xFF000000u; pal[2] |= 0xFF000000u; pal[3] |= 0xFF000000u; }
                 } else {
                     pal[2] = ((uint32_t)((r0 + r1) / 2) | (uint32_t)((g0 + g1) / 2) << 8 | (uint32_t)((b0 + b1) / 2) << 16) | 0xFF000000u;
@@ -168,8 +214,11 @@ static void decodificar_textura_i(uint32_t off, uint32_t fm, uint32_t pal)
                         int a0 = ab[0], a1 = ab[1], av[8]; uint64_t bits = 0;
                         for (i = 0; i < 6; i++) bits |= (uint64_t)ab[2 + i] << (8 * i);
                         av[0] = a0; av[1] = a1;
-                        if (a0 > a1) for (i = 1; i < 7; i++) av[1 + i] = ((7 - i) * a0 + i * a1) / 7;
-                        else { for (i = 1; i < 5; i++) av[1 + i] = ((5 - i) * a0 + i * a1) / 5; av[6] = 0; av[7] = 255; }
+                        if (a0 > a1) for (i = 1; i < 7; i++) av[1 + i] = (int)B3_DIV7((7 - i) * a0 + i * a1);
+                        else { for (i = 1; i < 5; i++) av[1 + i] = (int)B3_DIV5((5 - i) * a0 + i * a1); av[6] = 0; av[7] = 255; }
+#undef B3_DIV3
+#undef B3_DIV5
+#undef B3_DIV7
                         for (i = 0; i < 16; i++) alfa[i] = (uint8_t)av[(bits >> (3 * i)) & 7];
                     } else {
                         uint64_t bits = 0; for (i = 0; i < 8; i++) bits |= (uint64_t)ab[i] << (8 * i);
@@ -182,6 +231,9 @@ static void decodificar_textura_i(uint32_t off, uint32_t fm, uint32_t pal)
                         d[0] = pal[q & 3]; d[1] = pal[(q >> 2) & 3]; d[2] = pal[(q >> 4) & 3]; d[3] = pal[(q >> 6) & 3]; }
             }
         }
+#ifdef B3_R36S
+        swap_iconos_boton(off, w, h, cf, nbx, nby);
+#endif
         return;
     }
     if (cf == 0x0C || cf == 0x0E || cf == 0x0F) {
@@ -213,6 +265,9 @@ static void decodificar_textura_i(uint32_t off, uint32_t fm, uint32_t pal)
                 if (px < w && py < h) put(tex_pix + ((size_t)py * w + px) * 4, p[ci][0], p[ci][1], p[ci][2], bs == 16 ? alfa[y * 4 + x] : al[ci]);
             }
         }
+#ifdef B3_R36S
+        swap_iconos_boton(off, w, h, cf, nbx, nby);
+#endif
         return;
     }
     if (cf == 0x0B && tex_pix) {      /* (21-nov) P8 rápido: la paleta (A8R8G8B8) se lee una vez por textura, no por píxel; mismo resultado */
@@ -233,6 +288,20 @@ static void decodificar_textura_i(uint32_t off, uint32_t fm, uint32_t pal)
         switch (cf) { case 0x00: case 0x01: case 0x0B: case 0x13: case 0x19: bpp = 1; break;
                       case 0x02: case 0x03: case 0x04: case 0x05: case 0x10: case 0x11: case 0x1A: case 0x1B: case 0x28: bpp = 2; break; default: bpp = 4; }
         if (!lineal) morton_tablas((uint32_t)w, (uint32_t)h);
+#ifdef B3_R36S
+        if (!({ static int tl_ = -1; if (tl_ < 0) { SceIoStat st_; tl_ = sceIoGetstat("ux0:data/burnout3/tex_lento.on", &st_) >= 0; } tl_; }) &&
+            (cf == 0x06 || cf == 0x07 || cf == 0x12) && (off & NV_RAM) + (uint64_t)(lineal && lpitch ? lpitch * (uint32_t)h : (uint32_t)(w * h) * 4u) <= 0x4000000u) {
+            /* 32-bit ARGB (swizzled 0x06/0x07, linear 0x12): one bounds check and a direct pointer instead of a checked read per texel
+             * (a 640x480 frame took ~9 ms); B and R swapped with masks */
+            const uint32_t *src = (const uint32_t *)xb_ptr(off & NV_RAM); const uint32_t am = cf == 0x07 ? 0xFF000000u : 0u;
+            for (y = 0; y < h; y++) { uint32_t *d = (uint32_t *)(tex_pix + (size_t)y * w * 4);
+                if (lineal) { const uint32_t *s = src + (lpitch ? (size_t)y * (lpitch / 4u) : (size_t)y * (uint32_t)w);
+                    for (x = 0; x < w; x++) { uint32_t p = s[x]; d[x] = (p & 0xFF00FF00u) | ((p >> 16) & 0xFFu) | ((p & 0xFFu) << 16) | am; } }
+                else { const uint32_t my = mz_y[y];
+                    for (x = 0; x < w; x++) { uint32_t p = src[mz_x[x] | my]; d[x] = (p & 0xFF00FF00u) | ((p >> 16) & 0xFFu) | ((p & 0xFFu) << 16) | am; } } }
+            return;
+        }
+#endif
         for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
             uint32_t o = lineal ? (lpitch ? (uint32_t)(y * (int)(lpitch / (uint32_t)bpp) + x) : (uint32_t)(y * w + x)) : (mz_x[x] | mz_y[y]), px; uint8_t *d = tex_pix + ((size_t)y * w + x) * 4;
             if (bpp == 4) px = RD32(off + o * 4); else if (bpp == 2) px = RD16(off + o * 2); else px = RD8(off + o);
@@ -409,7 +478,8 @@ static void dg_sup_fuera(void)      /*DIAG: pases fuera de pantalla que se desca
     for (q_ = 0; q_ < kn_; q_++) if (k_[q_][0] == p_ && k_[q_][1] == w_ && k_[q_][2] == h_) return;
     if (kn_ < 16) { k_[kn_][0] = p_; k_[kn_][1] = w_; k_[kn_][2] = h_; kn_++; boot_log("SUPFUERA pitch=%X %ux%u cara=%d rtgen=%d", p_, w_, h_, gl_es_cara(), gl_es_rt_gen()); }
 }
-#define SUP_FUERA() (dg_sup_fuera(), nv_nulo() || (sup_pitch() != 0xA00u && !gl_es_cara() && !gl_es_rt_gen() && !sup_fuera_off()) || (ENV_ON("B3_SINPOST") && sup_pitch() != 0xA00u && !gl_es_cara()) || (ENV_ON("B3_SINCUBOS") && gl_es_cara()))      /*DIAG SINPOST/SINCUBOS: sin pasadas de brillo ni cubos de reflejo*/      /* PROVISIONAL: todo lo que no se dibuja en la superficie de 640 (pitch 0xA00) es un pase fuera de pantalla (brillos/reflejos de 320 px y menos) y se descartaba solo hasta 128 px; sin render a textura se pintaba encima de la pantalla (parpadeo del globo) */
+extern int xb_calidad_gpu(unsigned);
+#define SUP_FUERA() (dg_sup_fuera(), nv_nulo() || (sup_pitch() != 0xA00u && !gl_es_cara() && !gl_es_rt_gen() && !sup_fuera_off()) || (ENV_ON("B3_SINPOST") && sup_pitch() != 0xA00u && !gl_es_cara()) || ((ENV_ON("B3_SINCUBOS") || xb_calidad_gpu(0) <= 0) && gl_es_cara()))      /*DIAG SINPOST/SINCUBOS: sin pasadas de brillo ni cubos de reflejo*/      /* PROVISIONAL: todo lo que no se dibuja en la superficie de 640 (pitch 0xA00) es un pase fuera de pantalla (brillos/reflejos de 320 px y menos) y se descartaba solo hasta 128 px; sin render a textura se pintaba encima de la pantalla (parpadeo del globo) */
 #else
 #define SUP_FUERA() 0
 #endif
@@ -480,6 +550,7 @@ volatile unsigned gl_ult_fase, gl_ult_a, gl_ult_b;   /* última operación GL en
 static int gl_dual; static unsigned gl_n_tri, gl_n_cpu; static uint32_t gl_cpu_sup, gl_cpu_pitch, gl_cpu_clip;
 static void cm_fotograma(void);      /* censo de órdenes (más abajo) */
 static void nat_ffl_vaciar(void);
+static void nat_precalentar_paso(void);
 #include "nv2a_gl.inc"
 unsigned gl_frames_diag(void) { return gl_frames; }
 /* la superficie de color por software debe caer entera dentro de la RAM de datos (montón/memoria contigua, desde 0x800000): con un offset desconocido el rasterizador pisaba variables del juego (la imagen del XBE y su bss) */
@@ -718,6 +789,7 @@ static int tex_en_comb(void)
 
 #ifdef B3_GL
 #include "nativo.h"
+static void nv2a_k_ref(uint32_t seq);      /* (11-dic) constants by reference */
 #include "nv2a_vp.inc"
 #endif
 static void dg_cae(int modo)      /*DIAG: dibujos de la carrera que la ruta de programas de vértices no dibuja (caen a la ruta antigua), por textura*/
@@ -850,6 +922,15 @@ static void limpiar(uint32_t v)
 {
     uint32_t cx = R(0x200), cy = R(0x204), pitch = sup_pitch(), base = R(0x210) & NV_RAM, col = R(0x1D90);
     int x0 = (int)(cx & 0xFFFF), w = (int)(cx >> 16), y0 = (int)(cy & 0xFFFF), h = (int)(cy >> 16), x, y;
+#ifdef B3_R36S
+    {   /*DIAG: the clears of the race (state 567560) */
+        static unsigned nlr_; if (RD32(0x567534) == 0x567560u && nlr_ < 80) { nlr_++; boot_log("LIMPIAR carrera v=%X base=%X pitch=%X zeta=%X zpitch=%X clip=%X,%X ok=%d", v, base, pitch, R(0x214), R(0x20C), cx, cy, (int)(gl_objetivo_ok() != 0)); } }
+#endif
+#if defined(B3_GL) && defined(B3_R36S)
+    /* R36S: depth/stencil-only clears (v=3: the race scene 2C30000 every frame) were dropped here and never reached GL: each frame drew
+     * over the previous frame's depth, leaving frozen trails of the cars. gl_limpiar clears depth (bit 0) and returns when there is no colour. */
+    if (!(v & 0xF0) && (v & 1u) && pitch && sup_valida() && gl_objetivo_ok() && gl_iniciar()) { gl_limpiar(v); return; }
+#endif
     if (!(v & 0xF0) || !pitch) return;                      /* bits 4-7: componentes de color */
     if (!sup_valida()) return;
 #ifdef B3_GL
@@ -892,6 +973,7 @@ static void bat_flush(void)
 static int bat_agregar(void)
 {
     uint32_t wpv = nv_wpv(), nvx, i, need, p = nv.prim, *d; int clase;
+    mb_vaciar();      /* (11-dic) pending track draws go before */
     nat_ffl_vaciar();      /* (30-nov) el lote de la transformación fija va antes que el dibujo emulado que entra en este lote */
 #ifdef __vita__
     if (bat_off < 0) { SceIoStat st; bat_off = sceIoGetstat("ux0:data/burnout3/sin_lotes.on", &st) >= 0; }
@@ -1027,16 +1109,17 @@ static void nv2a_metodo_i(uint32_t m, uint32_t v)
     if (__builtin_expect(cm_on, 0)) cm_n[(m >> 2) & 2047u]++;
     {   /* (18-nov) bloques de vértices sueltos capturados por el hilo del juego (nativo.c nat_cap_metodo): misma clave (marcador, nº de Begin) */
         typedef struct { volatile uint32_t marca, k, rec, ok; } ik_t; extern ik_t nat_ik[]; extern int nat_inm2_on;
-        static uint32_t dk_marca, dk_k; static int dk_salta; static unsigned dk_hit, dk_mis; static unsigned long long dk_t;
-        if (dk_salta) { if (m == 0x17FCu && v == 0u) dk_salta = 0; return; }
+        static uint32_t dk_marca, dk_k; static unsigned dk_hit, dk_mis; static unsigned long long dk_t;
+        if (nv2a_dk_salta) { if (m == 0x17FCu && v == 0u) nv2a_dk_salta = 0; return; }
+        if (m == NV_KREF) { nv2a_k_ref(v); return; }      /* (11-dic) constant upload by reference */
         if (m != 0x1FC0u && ((R(m) != v && (nv_es_estado(m) || (m >= 0x1760u && m < 0x17A0u) || (m >= 0x0A20u && m < 0x0A30u))) || m == 0x1D94u || m == 0x130u)) nat_ffl_vaciar();      /* (30-nov) un método que cambia el estado (o una orden) cierra el lote de la
                                                                                 * transformación fija; Begin/End no (los dibujos INM2 del lote llegan en el Begin y su End se salta): los dibujos emulados lo vacían en gpu_vp_dibujar */      /* (30-nov) un método que cambia el estado (o una orden) cierra el lote de la transformación fija */
         if (m == 0x1FC0u) { dk_marca = v; dk_k = 0; nativo_ejecutar(v); return; }      /* (17-nov) marcador del renderizador propio (nativo.c, nv2a_nativo.inc) */
         if (m == 0x17FCu && v != 0u) { uint32_t k_ = dk_k++;
             if (nat_inm2_on) { const ik_t *e = &nat_ik[(dk_marca * 31u + k_) % 4096u];
-                if (e->ok && e->marca == dk_marca && e->k == k_) { __sync_synchronize(); nativo_ejecutar(e->rec); dk_salta = 1; dk_hit++; } else dk_mis++;
+                if (e->ok && e->marca == dk_marca && e->k == k_) { __sync_synchronize(); nativo_ejecutar(e->rec); nv2a_dk_salta = 1; dk_hit++; } else dk_mis++;
                 { unsigned long long a_ = sceKernelGetProcessTimeWide(); if (a_ - dk_t > 2000000ull) { dk_t = a_; boot_log("INM2DEC/2s bloques dibujados como propios=%u descodificados=%u", dk_hit, dk_mis); dk_hit = dk_mis = 0; } }
-                if (dk_salta) return; } } }
+                if (nv2a_dk_salta) return; } } }
     ring_m[ring_n & 255] = m; ring_v[ring_n & 255] = v; ring_n++;
     if (!nv.adef_ini) { int q; nv.adef_ini = 1; for (q = 0; q < 16; q++) { nv.adef[q] = (vec4){ { 0, 0, 0, 1 } }; } nv.adef[3] = (vec4){ { 1, 1, 1, 1 } }; }
 #ifdef B3_GL
@@ -1123,6 +1206,20 @@ static void nv2a_metodo_i(uint32_t m, uint32_t v)
 /* Bloque de palabras de matriz de vértices en línea (método 0x1818 repetido): equivale a cnt llamadas a nv2a_metodo(0x1818, v); devuelve 0 si no hay primitiva abierta */
 /* carga de constantes del programa de vértices (métodos 0xB80..0xBFF en modo incremental): un bloque en vez de palabra a palabra. Equivale a pasar cada palabra por nv2a_metodo:
  * si el lote abierto depende de una constante que cambia, se vacía antes de aplicar el primer cambio (las palabras iguales no alteran nada). */
+/* (11-dic) CONSTANTS RESTRUCTURE: an upload by reference (nativo.h NV_KREF): the entry's registers into the constants, with what the
+ * stream form (0x1EA4 slot, then 0xB80.. data) does: the emulated batch drawn first if a value changes, the 0xB80.. registers, the load
+ * slot and position */
+static void nv2a_k_ref(uint32_t seq)
+{
+    const nkr_t *e; uint32_t k, nw;
+    if (!nkr) return;
+    e = &nkr[seq % NKR_N]; __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    nw = e->n * 4u; if (nw > 16u || e->slot + e->n > 192u) { __atomic_store_n(&nkr_leido, seq + 1u, __ATOMIC_RELEASE); return; }
+    if (bat.activo) for (k = 0; k < nw; k++) { float f = u2f(e->w[k]), *c = &nv.k[e->slot + k / 4u].v[k % 4u]; if (*c != f || !(*c == *c)) { bat_causa[((0x0B80u + 4u * k) >> 2) & 2047]++; bat_flush(); break; } }
+    for (k = 0; k < nw; k++) { R(0x0B80u + 4u * k) = e->w[k]; nv.k[e->slot + k / 4u].v[k % 4u] = u2f(e->w[k]); }
+    nv.k_carga = e->slot; nv.k_n = nw; nv.metodos += nw + 1u;
+    __atomic_store_n(&nkr_leido, seq + 1u, __ATOMIC_RELEASE);
+}
 static int nv2a_k_bloque_i(uint32_t m, const uint32_t *w, uint32_t cnt);
 int nv2a_k_bloque(uint32_t m, const uint32_t *w, uint32_t cnt) { unsigned long long q = PNOW(); if (__builtin_expect(cm_on, 0)) cm_n[(m >> 2) & 2047u] += cnt; int r = nv2a_k_bloque_i(m, w, cnt); pf_t_kb += PNOW() - q; return r; }      /*DIAG*/
 static int nv2a_k_bloque_i(uint32_t m, const uint32_t *w, uint32_t cnt)
@@ -1228,8 +1325,13 @@ void xk_k191(uint32_t carga, uint32_t n, uint32_t v, uint32_t via)
             ring_m[(ring_n - 1) & 255], ring_v[(ring_n - 1) & 255], ring_m[(ring_n - 2) & 255], ring_v[(ring_n - 2) & 255], ring_m[(ring_n - 3) & 255], ring_v[(ring_n - 3) & 255], ring_m[(ring_n - 4) & 255], ring_v[(ring_n - 4) & 255]); }
 }
 
-#if defined(B3_GL) && defined(__vita__)
+#if defined(B3_GL) && (defined(__vita__) || defined(B3_R36S))      /* R36S: el renderizador propio también (sus dibujos son el camino probado en la Vita) */
 #include "nv2a_nativo.inc"      /* renderizador propio: lado del hilo de la GPU */
 #else
 static void nativo_ejecutar(uint32_t num) { (void)num; }
+static void nl_vaciar(void) {}      /* sin renderizador propio: no hay lotes pendientes */
+static void mb_vaciar(void) {}
+void nv2a_mb_vaciar_ya(void) {}
+static void nat_ffl_vaciar(void) {}
+static void nat_precalentar_paso(void) {}
 #endif

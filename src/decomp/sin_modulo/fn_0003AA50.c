@@ -61,14 +61,17 @@ uint32_t fn_0003AA50(uint32_t a_s0, uint32_t a_s1, uint32_t a_s2, uint32_t a_s3)
                 F32(R, 16 * k + 4 * j) = (r[0] * B[0]) + ((r[1] * B[1]) + ((r[2] * B[2]) + (r[3] * B[3])));
             }
         }
-        if (aa50_modo != 2) ((uint32_t (*)(uint32_t, uint32_t))fn_0034FC90)(0x70u, R);
+        {   extern int nat_k_diferida(uint32_t, uint32_t);      /* (11-dic) the copy's matrix: into the stream only if the game draws it (nativo.c) */
+            if (aa50_modo != 2 && !nat_k_diferida(0x70u, R)) ((uint32_t (*)(uint32_t, uint32_t))fn_0034FC90)(0x70u, R); }
         {   uint32_t ma = U32(a_s0, 0xC8), p1 = U32(ma, 0xC), p2 = U32(ma, 0x10);
             if (aa50_modo == 2) { uint32_t Lv[4] = { U32(L, 0), U32(L, 4), U32(L, 8), U32(L, 12) }; aa50_anota(1, m, Lv, R, p1, p2); continue; }
             extern int nativo_obj_on(void); extern int nativo_inst(uint32_t, uint32_t); extern uint32_t nat_m_reg, nat_vb_paso;
             { extern int nat_sonda(uint32_t); if (__builtin_expect(xk_diagp, 0)) nat_sonda(0x3ACBCU); }
+            { extern void nat_diag_rw(int); nat_diag_rw(1); }
             if (nativo_obj_on() && nat_m_reg == 0x70u && nat_vb_paso == 20u && nativo_inst(p1, p2)) ;
-            else ((uint32_t (*)(uint32_t, uint32_t, uint32_t))fn_001D80D0)(6u, p1, p2); }
+            else { extern void nat_k_emitir(void); nat_k_emitir(); ((uint32_t (*)(uint32_t, uint32_t, uint32_t))fn_001D80D0)(6u, p1, p2); } }
     }
+    { extern void nat_k_emitir(void); nat_k_emitir(); }      /* the last deferred matrix: the stream ends as the game left it */
     xb_local_fin(sp0);
     return (int8_t)(uint8_t)a_s1 > 0 ? 0u : (uint32_t)(int32_t)(int8_t)(uint8_t)a_s1;      /* EAX del x86: el contador (0 al acabar) */
 }

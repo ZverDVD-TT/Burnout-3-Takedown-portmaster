@@ -52,7 +52,7 @@ uint32_t nat_dir, nat_c99x, nat_cov_ll, nat_vb_act, nat_vb_paso, nat_m_act, nat_
  * (permite comparar capturas en el mismo sitio de la misma carrera). Categorías: pista, obj, coche, 2d. */
 static int nat_emular(int cat)
 {
-#ifdef __vita__
+#if defined(__vita__) || defined(B3_R36S)      /* R36S: interruptores por fichero también */
     static const char *const nom[4] = { "ux0:data/burnout3/emular_pista.on", "ux0:data/burnout3/emular_obj.on", "ux0:data/burnout3/emular_coche.on", "ux0:data/burnout3/emular_2d.on" };
     static int v_[4]; static unsigned long long t_;
     unsigned long long a_ = nat_reloj_lento(); int i;
@@ -66,8 +66,12 @@ static int nat_emular(int cat)
 static int nat_pista_v = -1;
 int nativo_pista_on(void)
 {
-#ifdef __vita__
-    if (nat_pista_v < 0) { SceIoStat st; nat_pista_v = sceIoGetstat("ux0:data/burnout3/nativo_pista.on", &st) >= 0; if (nat_pista_v) boot_log("NATIVO: pista con el renderizador propio"); }
+#if defined(__vita__) || defined(B3_R36S)      /* R36S: interruptores por fichero también */
+    if (nat_pista_v < 0) { SceIoStat st; nat_pista_v = sceIoGetstat("ux0:data/burnout3/nativo_pista.on", &st) >= 0;
+#ifdef B3_R36S
+        if (!nat_pista_v) nat_pista_v = sceIoGetstat("ux0:data/burnout3/nativo_pista.off", &st) < 0;      /* R36S: on by default */
+#endif
+        if (nat_pista_v) boot_log("NATIVO: pista con el renderizador propio"); }
     return nat_pista_v && !nat_emular(0);
 #else
     return 0;
@@ -77,8 +81,12 @@ int nativo_pista_on(void)
 static int nat_obj_v = -1;
 int nativo_obj_on(void)
 {
-#ifdef __vita__
-    if (nat_obj_v < 0) { SceIoStat st; nat_obj_v = sceIoGetstat("ux0:data/burnout3/nativo_obj.on", &st) >= 0; if (nat_obj_v) boot_log("NATIVO: objetos repetidos (3AA50) con el renderizador propio"); }
+#if defined(__vita__) || defined(B3_R36S)      /* R36S: interruptores por fichero también */
+    if (nat_obj_v < 0) { SceIoStat st; nat_obj_v = sceIoGetstat("ux0:data/burnout3/nativo_obj.on", &st) >= 0;
+#ifdef B3_R36S
+        if (!nat_obj_v) nat_obj_v = sceIoGetstat("ux0:data/burnout3/nativo_obj.off", &st) < 0;      /* R36S: on by default */
+#endif
+        if (nat_obj_v) boot_log("NATIVO: objetos repetidos (3AA50) con el renderizador propio"); }
     return nat_obj_v && !nat_emular(1);
 #else
     return 0;
@@ -88,8 +96,12 @@ int nativo_obj_on(void)
 static int nat_coche_v = -1;
 int nativo_coche_on(void)
 {
-#ifdef __vita__
-    if (nat_coche_v < 0) { SceIoStat st; nat_coche_v = sceIoGetstat("ux0:data/burnout3/nativo_coche.on", &st) >= 0; if (nat_coche_v) boot_log("NATIVO: coches (31CC0) con el renderizador propio"); }
+#if defined(__vita__) || defined(B3_R36S)      /* R36S: interruptores por fichero también */
+    if (nat_coche_v < 0) { SceIoStat st; nat_coche_v = sceIoGetstat("ux0:data/burnout3/nativo_coche.on", &st) >= 0;
+#ifdef B3_R36S
+        if (!nat_coche_v) nat_coche_v = sceIoGetstat("ux0:data/burnout3/nativo_coche.off", &st) < 0;      /* R36S: on by default */
+#endif
+        if (nat_coche_v) boot_log("NATIVO: coches (31CC0) con el renderizador propio"); }
     return nat_coche_v && !nat_emular(2);
 #else
     return 0;
@@ -232,13 +244,87 @@ static void nat_marcador(uint32_t num)
  * (0x41AE78) ese dibujo se emula y se deja un marcador NAT_VERIF: el hilo de la GPU, en el dibujo emulado que sigue, anota el
  * hash del programa (nat_vsh[].hash). A partir de ahí la categoría solo dibuja por el camino propio si el hash es el suyo. */
 nat_vsh_t nat_vsh[NAT_VSH_N]; static unsigned nat_vsh_n;
+#ifdef B3_R36S
+static unsigned nat_vsh_intento[NAT_VSH_N];
+static unsigned long long nat_vsh_ts[NAT_VSH_N], nat_verif_t;
+#endif
+#ifdef B3_R36S
+/* (21-dic) Read the exact NV2A vertex shader microcode straight from the Xbox D3DVertexShader struct (see fn_0034FA70 / fn_0034F2F0).
+ * Eliminates the racy NAT_VERIF round-trip that misclassified 81CB61 (58551305) as 5E2A186A and forced ~63-78k draws/10s through GPUVP!
+ * Off switch: B3_VSH_VIEJO=1. */
+static uint32_t nat_vs_hash_directo(uint32_t vs)
+{
+    uint32_t edi = vs - 1u, nwords, i = 0, vc = 0, pc, h = 2166136261u;
+    uint32_t vp[136][4];
+    if (edi < 0x1000u || edi > 0x03FFFF00u) return 0;
+    if (!(U8(vs + 3u, 0) & 0x10u)) { static uint32_t lv_[8]; static int ln_; int k_; for (k_ = 0; k_ < ln_; k_++) if (lv_[k_] == vs) break; if (k_ == ln_ && ln_ < 8) { lv_[ln_++] = vs; boot_log("NATIVO: directo skip vs=%X b3=%02X nw=%u w0=%08X w1=%08X", vs, U8(vs + 3u, 0), U32(edi, 0xCu), U32(edi + 0x114u, 0), U32(edi + 0x118u, 0)); } return 0; }      /* matches fn_0034FA70:66 (U8(ebx+3)&0x10) */
+    nwords = U32(edi, 0xCu);
+    if (nwords < 5u || nwords > 1024u) return 0;
+    /* fn_0034F2F0 emits NV2A push-buffer packets (headers + 0x0B00..0x0B7F words) straight from edi + 0x114 */
+    while (i < nwords) {
+        uint32_t hdr = U32(edi + 0x114u + i * 4u, 0);
+        uint32_t m = hdr & 0x1FFCu, cnt = (hdr >> 18) & 0x7FFu, k;
+        i++;
+        if (m >= 0x0B00u && m < 0x0B80u) {
+            for (k = 0; k < cnt && i < nwords; k++, i++) {
+                if (vc < 136u * 4u) vp[vc >> 2][vc & 3u] = U32(edi + 0x114u + i * 4u, 0);
+                vc++;
+            }
+        } else if (m == 0x1E9Cu && cnt == 1u && i < nwords) {
+            vc = U32(edi + 0x114u + i * 4u, 0) * 4u;
+            i++;
+        } else {
+            i += cnt;
+        }
+    }
+    if (vc < 4u) return 0;
+    for (pc = 0; pc < (vc >> 2) && pc < 136u; pc++) {
+        h = (h ^ vp[pc][1]) * 16777619u;
+        h = (h ^ vp[pc][2]) * 16777619u;
+        h = (h ^ vp[pc][3]) * 16777619u;
+        if (vp[pc][3] & 1u) break;
+    }
+    {   static uint32_t lv_[32], lh_[32]; static int ln_; int k_;
+        for (k_ = 0; k_ < ln_; k_++) if (lv_[k_] == vs && lh_[k_] == h) break;
+        if (k_ == ln_ && ln_ < 32) { lv_[ln_] = vs; lh_[ln_] = h; ln_++; boot_log("NATIVO: directo asa %X = programa %08X (%u inst, %u words)", vs, h, vc >> 2, nwords); } }
+    return h;
+}
+#endif
 uint32_t nat_vs_hash(void)
 {
     uint32_t vs = U32(0x41AE78u, 0), n; unsigned i;
     if (!(vs & 1u)) return 0;      /* (18-nov) asa par = formato fijo de vértices (FVF), sin programa: transformación fija (nv2a_vp.inc) */
-    for (i = 0; i < nat_vsh_n; i++) if (nat_vsh[i].vs == vs) { if (nat_vsh[i].estado == 2) { __sync_synchronize(); return nat_vsh[i].hash; } return 0; }
+#ifdef B3_R36S
+    {   static int viejo_ = -1;
+        if (viejo_ < 0) viejo_ = getenv("B3_VSH_VIEJO") != 0;
+        if (!viejo_) { uint32_t h_ = nat_vs_hash_directo(vs); if (h_) return h_; } }
+#endif
+    for (i = 0; i < nat_vsh_n; i++) if (nat_vsh[i].vs == vs) {
+        if (nat_vsh[i].estado == 2) { __sync_synchronize(); return nat_vsh[i].hash; }
+#ifdef B3_R36S
+        /* (21-dic) A NAT_VERIF marker can be overwritten/lost if another handle emits NAT_VERIF before the GPU thread runs the draw.
+         * Retry unresolved handles (estado==1) once nat_verif_pend is idle so e.g. 81CB61 (58551305) never stays permanently stuck at 0. */
+        if (nat_vsh[i].estado == 1 && !nat_verif_pend && nat_vsh_intento[i] < 16u) {
+            unsigned long long a_ = nat_reloj_lento();
+            if (a_ - nat_vsh_ts[i] > 250000ull && a_ - nat_verif_t > 100000ull) {
+                uint32_t dev_ = U32(0x35FEE8u, 0);
+                if (dev_) fn_003593E0(dev_, U32(dev_, 0x1C));      /* (21-dic) flush D3D's vertex shader BEFORE NAT_VERIF so the previous draw's shader isn't recorded */
+                nat_vsh_ts[i] = nat_verif_t = a_; nat_vsh_intento[i]++;
+                boot_log("NATIVO: reintento VERIF asa %X (intento %u)", vs, nat_vsh_intento[i]);
+                n = nat_escritos; { nat_reg_t *r = &nat_regs[n % NAT_N]; memset(r, 0, sizeof *r); r->tipo = NAT_VERIF; r->mat_tipo = i + 1u; }
+                __sync_synchronize(); nat_escritos = n + 1u; nat_marcador(n);
+            }
+        }
+#endif
+        return 0;
+    }
     if (nat_vsh_n >= NAT_VSH_N) return 0;
     i = nat_vsh_n++; nat_vsh[i].vs = vs; nat_vsh[i].hash = 0; nat_vsh[i].estado = 1;
+#ifdef B3_R36S
+    if (nat_verif_pend) { nat_vsh_intento[i] = 0u; nat_vsh_ts[i] = 0ull; return 0; }
+    { uint32_t dev_ = U32(0x35FEE8u, 0); if (dev_) fn_003593E0(dev_, U32(dev_, 0x1C)); }
+    nat_vsh_intento[i] = 1u; nat_vsh_ts[i] = nat_verif_t = nat_reloj_lento();
+#endif
     n = nat_escritos; { nat_reg_t *r = &nat_regs[n % NAT_N]; memset(r, 0, sizeof *r); r->tipo = NAT_VERIF; r->mat_tipo = i + 1u; }
     __sync_synchronize(); nat_escritos = n + 1u; nat_marcador(n);
     return 0;      /* este dibujo se emula: el hilo de la GPU lo mira */
@@ -301,7 +387,7 @@ static void nat_ab_tick(void)
 static int nat_mundo_ab(void) { return nat_ab_func == 1 && !nat_ab_modo; }
 int nativo_mundo_on(void)
 {
-#ifdef __vita__
+#if defined(__vita__) || defined(B3_R36S)      /* R36S: the Vita's default path (draws batched per material) */
     if (nat_mundo_v < 0) { SceIoStat st; nat_mundo_v = sceIoGetstat("ux0:data/burnout3/nativo_mundo_off.on", &st) < 0;      /* (30-nov) activo por defecto; nativo_mundo_off.on lo quita */
         if (nat_mundo_v) { int i; nat_rec = (nat_rec_t *)nat_bloque(2u * NAT_REC_N * sizeof(nat_rec_t), "nat_rec"); if (!nat_rec) nat_mundo_v = 0;
             for (i = 0; i < 64; i++) { nat_rec_lista_tex[i] = (uint16_t)(0x1B00 + 4 * i); nat_rec_lista[nat_rec_n + i] = nat_rec_lista_tex[i]; }
@@ -317,11 +403,23 @@ nat_rec_t *nat_rec_buscar(uint32_t mat, int crear)
 {
     uint32_t h = ((mat >> 3) * 2654435761u) % NAT_REC_N, k;
     if (!nat_rec || !mat) return 0;
+    extern volatile unsigned xk_flips; uint32_t h0 = h, viejo = 0xFFFFFFFFu, ahora = xk_flips;
     for (k = 0; k < 16u; k++, h = (h + 1u) % NAT_REC_N) {
         nat_rec_t *e = &nat_rec[h];
-        if (e->mat == mat) return e;
-        if (!e->mat) { if (!crear) return 0; e->estado = 1; e->var = 0; e->valid = e->difs = e->cap = 0; e->animada = 0; e->mezcla = 0; __sync_synchronize(); e->mat = mat; return e; }
+        if (e->mat == mat) { if (crear) e->ult = ahora; return e; }
+        if (!e->mat) { if (!crear) return 0; e->estado = 1; e->var = 0; e->valid = e->difs = e->cap = 0; e->animada = 0; e->mezcla = 0; e->ult = ahora; __sync_synchronize(); e->mat = mat; return e; }
+        if (crear && ahora - e->ult >= 120u && (viejo == 0xFFFFFFFFu || e->ult < nat_rec[viejo].ult)) viejo = h;
     }
+#ifdef B3_R36S
+    if (crear && viejo != 0xFFFFFFFFu) {      /* (11-dic) full probe window: the entry unused for longest (>= 120 frames, so no queued direct draw or
+                                               * capture of the GPU thread still refers to it) is given to the new material */
+        static unsigned nr_; nat_rec_t *e = &nat_rec[viejo];
+        e->mat = 0; __sync_synchronize();
+        e->estado = 1; e->var = 0; e->valid = e->difs = e->cap = 0; e->animada = 0; e->mezcla = 0; e->falta_alt = 0; e->ult = ahora; __sync_synchronize(); e->mat = mat;
+        if (!(nr_++ % 500u)) boot_log("RECETA reutilizada (%u): ventana llena", nr_);
+        return e; }
+#endif
+    (void)h0;
     return 0;
 }
 uint32_t nat_mat_tex(uint32_t mat) { uint32_t r = U32(mat, 0xC); return r ? U32(r + (uint32_t)((int32_t)(int8_t)U8(mat, 0x10) * 4), 0) : 0u; }
@@ -338,17 +436,37 @@ void nat_mat_consts(uint32_t mat, float *k99, float *pc1, float *k98)
     if (U8(mat, 0x25) & 2u) { float p_ = F32(mat, 0x1C); k99[0] = 1.0f - (p_ - floorf(p_)); } else k99[0] = 0.0f;
 }
 static uint32_t nat_dir_rec, nat_dir_cursor;
+static unsigned nmt_[10];      /* (11-dic) DIAG: why a segment does not take the direct path (TRAMOS/10s) */
+static void nmt_informe(void)
+{
+    static unsigned long long t_; unsigned long long a_ = nat_reloj_lento();
+    if (a_ - t_ > 10000000ull) { t_ = a_;
+        boot_log("TRAMOS/10s directos=%u | tipo/paso=%u uv=%u sin_receta=%u animada=%u mezcla=%u textura=%u validacion=%u otra_superficie=%u", nmt_[9], nmt_[0], nmt_[1], nmt_[2], nmt_[3], nmt_[7], nmt_[4], nmt_[5], nmt_[6]);
+        memset(nmt_, 0, sizeof nmt_); }
+}
 int nativo_mundo_tramo(uint32_t mat)
 {
     uint32_t t = U32(mat, 0); nat_rec_t *e;
-    if (!(t == 0u || t == 1u || t == 6u || t == 7u || t == 10u) || nat_vb_paso != 28u) return 0;
-    if (U8(mat, 0x25) & 2u) return 0;      /* (30-nov) UV desplazado (las flechas de bombillas de los bordes del recorrido, tipo 0 con 0x208): por el camino
+    nmt_informe();
+    if (!(t == 0u || t == 1u || t == 6u || t == 7u || t == 10u) || nat_vb_paso != 28u) { nmt_[0]++; return 0; }
+    if (U8(mat, 0x25) & 2u) { nmt_[1]++; return 0; }      /* (30-nov) UV desplazado (las flechas de bombillas de los bordes del recorrido, tipo 0 con 0x208): por el camino
                                              * de siempre; por el directo desaparecían o salían rombos */
-    if (!(e = nat_rec_buscar(mat, 1)) || e->estado != 2u) return 0;
-    if (e->animada || e->mezcla) return 0;      /* (30-nov) solo materiales opacos por el directo: las barreras virtuales (X rojas, aditivas) parpadeaban (salían solo en los tramos de validación) */      /* (30-nov) textura animada (fotogramas por [+0x10]): el camino directo la dejaba en un fotograma viejo */
-    if (e->tex != nat_mat_tex(mat)) { e->animada = 1; e->estado = 1; return 0; }      /* la textura cambió: animada, siempre por el camino de siempre */
-    if (!(++e->cap & 63u)) return 0;      /* validación: este tramo por el camino de siempre */
-    if (e->falta_alt) return 0;      /* (30-nov) el hilo de la GPU necesita capturar la receta de otra superficie de dibujo */
+    if (!(e = nat_rec_buscar(mat, 1)) || e->estado != 2u) { nmt_[2]++; return 0; }
+    if (e->animada) { nmt_[3]++; return 0; }
+    if (e->mezcla) {      /* (11-dic) mezcla_directa.on: alpha-blended materials (blend SRC_ALPHA / ONE_MINUS_SRC_ALPHA captured in the recipe) direct too; additive ones stay out */
+        static int md_ = -1; static unsigned long long mt_; unsigned long long ma_ = nat_reloj_lento();
+        if (md_ < 0 || ma_ - mt_ > 2000000ull) { SceIoStat st_; mt_ = ma_; 
+#ifdef B3_R36S
+            md_ = sceIoGetstat("ux0:data/burnout3/mezcla_directa.off", &st_) < 0;      /* R36S: on by default (race checked) */
+#else
+            md_ = sceIoGetstat("ux0:data/burnout3/mezcla_directa.on", &st_) >= 0;
+#endif
+        }
+        if (!md_ || e->mezcla != 2u) { nmt_[7]++; return 0; } }      /* (30-nov) solo materiales opacos por el directo: las barreras virtuales (X rojas, aditivas) parpadeaban (salían solo en los tramos de validación) */      /* (30-nov) textura animada (fotogramas por [+0x10]): el camino directo la dejaba en un fotograma viejo */
+    if (e->tex != nat_mat_tex(mat)) { e->animada = 1; e->estado = 1; nmt_[4]++; return 0; }      /* la textura cambió: animada, siempre por el camino de siempre */
+    if (!(++e->cap & 63u)) { nmt_[5]++; return 0; }      /* validación: este tramo por el camino de siempre */
+    if (e->falta_alt) { nmt_[6]++; return 0; }      /* (30-nov) el hilo de la GPU necesita capturar la receta de otra superficie de dibujo */
+    nmt_[9]++;
     if (U32(0x35DA40u, 0) != nat_dir_cursor) {      /* desde el último dibujo directo se ha escrito algo en el búfer de órdenes: */
         fn_001D7400();      /* estado pendiente de RW y D3D (matrices de la cámara, flujos…) volcado antes de seguir */
         { uint32_t dev = U32(0x35FEE8u, 0); fn_003593E0(dev, U32(dev, 0x1C)); } }
@@ -379,8 +497,28 @@ int nativo_pista_malla(uint32_t grupo, uint32_t malla, uint32_t mat)
         static int edif_ = -1; if (edif_ < 0) { SceIoStat st_; edif_ = sceIoGetstat("ux0:data/burnout3/emular_edif.on", &st_) < 0; boot_log("NATIVO: edificios (26F3EE2B) %s", edif_ ? "nativos" : "emulados"); }
         if (!tipo && edif_ && h == 0x26F3EE2Bu) tipo = NAT_PISTA_L; }
     if (!tipo && h == 0x6615A744u && nat_prof_on()) return nat_registrar(NAT_PROF, U32(malla, 0x84), U32(malla, 0x88), U32(malla, 0x80));      /* color como UV: atributos genéricos (cualquier paso) */
-    if (!tipo || nat_vb_paso != 28u) return 0;
+    if (!tipo || nat_vb_paso != 28u) {
+#ifdef B3_R36S
+        static unsigned pm_n_, pm_t0_, pm_vs_, pm_h_, pm_p_, pm_f_;
+        static unsigned long long pm_lt_;
+        unsigned long long pm_a_ = nat_reloj_lento();
+        pm_n_++; pm_vs_ = U32(0x41AE78u, 0); pm_h_ = h; pm_p_ = nat_vb_paso; if (!tipo) pm_t0_++; else pm_f_++;
+        if (pm_a_ - pm_lt_ > 10000000ull) { pm_lt_ = pm_a_; boot_log("PISTAMALLA_RET0/10s n=%u sin_tipo=%u mal_paso=%u ult_vs=%X ult_h=%08X ult_paso=%u", pm_n_, pm_t0_, pm_f_, pm_vs_, pm_h_, pm_p_); pm_n_ = pm_t0_ = pm_f_ = 0; }
+#endif
+        return 0;
+    }
+#ifdef B3_R36S
+    {   static unsigned pm_ok_[16]; static unsigned long long pm_okt_;
+        unsigned long long pm_oa_ = nat_reloj_lento();
+        if (tipo < 16u) pm_ok_[tipo]++;
+        if (pm_oa_ - pm_okt_ > 10000000ull) { pm_okt_ = pm_oa_; boot_log("PISTAMALLA_OK/10s S=%u N=%u R=%u L=%u", pm_ok_[NAT_PISTA_S], pm_ok_[NAT_PISTA_N], pm_ok_[NAT_PISTA_R], pm_ok_[NAT_PISTA_L]); memset(pm_ok_, 0, sizeof pm_ok_); } }
+#endif
+#ifdef B3_R36S
+    {   static int sr_ = -1; if (sr_ < 0) sr_ = !getenv("B3_SIN_RECETA_SR");
+        if ((tipo == NAT_PISTA_N || tipo == NAT_PISTA_L || (sr_ && (tipo == NAT_PISTA_S || tipo == NAT_PISTA_R))) && nativo_mundo_on()) { nat_rec_buscar(mat, 1); nat_mat_cur = mat; } }
+#else
     if ((tipo == NAT_PISTA_N || tipo == NAT_PISTA_L) && nativo_mundo_on()) { nat_rec_buscar(mat, 1); nat_mat_cur = mat; }      /* (29-nov) el hilo de la GPU captura o valida su receta */
+#endif
     {   int r_ = nat_registrar(tipo, U32(malla, 0x84), U32(malla, 0x88), U32(malla, 0x80)); nat_mat_cur = 0; return r_; }
 }
 
@@ -449,7 +587,13 @@ static int nat_registrar(uint32_t tipo, uint32_t nidx, uint32_t idx, uint32_t pr
  * (29-nov) CAUSA DE LOS «GPU CRASH»: los dos flujos iban en bloques separados y vitaGL, con arrays de cliente, solo mira los atributos 0 y
  * 1 para decidir que todo va intercalado en un flujo: copiaba (máx+1)·24 bytes y leía el atributo 2 a (flujo1 − flujo0) bytes de cada
  * vértice, fuera de la copia → fallo de página de la GPU. Ahora un solo flujo intercalado de 32 bytes (flujo 0 + flujo 1). */
-static int nat_arl_on(void) { static int v_; static unsigned long long t_; unsigned long long a_ = nat_reloj_lento(); if (a_ - t_ > 2000000ull) { SceIoStat st; t_ = a_; v_ = sceIoGetstat("ux0:data/burnout3/nativo_arl.on", &st) >= 0; } if (nat_ab_func == 5) return nat_ab_modo; return v_; }      /* ab.txt = arl: A/B en la misma carrera */
+static int nat_arl_on(void) { static int v_; static unsigned long long t_; unsigned long long a_ = nat_reloj_lento(); if (a_ - t_ > 2000000ull) { SceIoStat st; t_ = a_; 
+#ifdef B3_R36S      /* (10-dic) on by default on the R36S (checked in a race, 0 failures): nativo_arl.off turns it off */
+    v_ = sceIoGetstat("ux0:data/burnout3/nativo_arl.off", &st) < 0;
+#else
+    v_ = sceIoGetstat("ux0:data/burnout3/nativo_arl.on", &st) >= 0;
+#endif
+    } if (nat_ab_func == 5) return nat_ab_modo; return v_; }      /* ab.txt = arl: A/B en la misma carrera */
 #define NAT_ARL_BYTES (8u << 20)
 uint8_t *nat_arlbuf; volatile uint32_t nat_arl_pos, nat_arl_vuelta;      /* dinámico: con 16 MB estáticos el BSS pasaba de 90 MB y la Vita no arrancaba (C1) */      /* anillo propio (el compartido de 4 MB daba la vuelta con varios coches por fotograma) */
 static int nat_registrar_arl(uint32_t nidx, uint32_t idx)
@@ -497,13 +641,83 @@ static int nat_dib_var(uint32_t tipo, uint32_t nidx, uint32_t idx)
     return nat_registrar(tipo, nidx, idx, 6u);
 }
 
+extern uint32_t fn_00351DC0(void);
+/* (11-dic) CONSTANTS RESTRUCTURE (see nativo.h): an upload of nreg registers (1 or 4) from game memory src into the reference ring;
+ * 0 = not done (the caller writes the upload as before): switched off, D3D recording a push buffer for later replay (the cursor is
+ * outside the live ring [0x35DA64, 0x35DA68): a reference would outlive its ring entry), the ring nearly full, or a bad slot.
+ * sombra: also into D3D's own copy at 0x360198 (as fn_0034FBE0/FC90 do). constantes_ref_off.on or B3_SIN_K_REF=1: as before */
+nkr_t *nkr; volatile uint32_t nkr_leido; static uint32_t nkr_escrito; static int nkr_on = -1; static unsigned long nkr_n, nkr_no;
+int nat_k_ref(uint32_t slot, uint32_t src, uint32_t nreg, int sombra)
+{
+    uint32_t cur, i, nw = nreg * 4u; nkr_t *e;
+    {   static unsigned long long t_; unsigned long long a_ = nat_reloj_lento();
+        if (nkr_on < 0 || a_ - t_ > 2000000ull) { SceIoStat st_; int o_ = nkr_on; t_ = a_; nkr_on = !getenv("B3_SIN_K_REF") && sceIoGetstat("ux0:data/burnout3/constantes_ref_off.on", &st_) < 0;
+            if (o_ != nkr_on) boot_log("NATIVO: constantes por referencia %s", nkr_on ? "SÍ" : "no");
+            if (U32(0x567534u, 0) == 0x567560u && (nkr_n || nkr_no)) { boot_log("NATIVO/2s: constantes por referencia %lu, al flujo %lu", nkr_n, nkr_no); nkr_n = nkr_no = 0; } } }
+    if (!nkr_on || nreg < 1u || nreg > 4u || slot + nreg > 192u) { nkr_no++; return 0; }
+    if (!nkr && !(nkr = (nkr_t *)calloc(NKR_N, sizeof(nkr_t)))) { nkr_on = 0; return 0; }
+    cur = U32(0x0035DA40u, 0);
+    if (cur < U32(0x0035DA64u, 0) || cur >= U32(0x0035DA68u, 0) || nkr_escrito - __atomic_load_n(&nkr_leido, __ATOMIC_ACQUIRE) >= NKR_N - 1024u) { nkr_no++; return 0; }
+    e = &nkr[nkr_escrito % NKR_N]; e->slot = slot; e->n = nreg;
+    for (i = 0; i < nw; i++) e->w[i] = U32(src, i * 4u);
+    if (sombra) for (i = 0; i < nw; i++) U32(0x00360198u + slot * 16u, i * 4u) = e->w[i];
+    __atomic_thread_fence(__ATOMIC_RELEASE);      /* the entry before the method that names it */
+    for (;;) { cur = U32(0x0035DA40u, 0) + 8u; if (cur < U32(0x0035DA44u, 0)) break; fn_00351DC0(); }
+    U32(0x0035DA40u, 0) = cur;
+    U32(cur - 8u, 0) = (1u << 18) | NV_KREF; U32(cur - 4u, 0) = nkr_escrito;
+    nkr_escrito++; nkr_n++;
+    return 1;
+}
+/* DIAG (11-dic) B3_DIAGK=1: constant uploads in races by (slot, registers, caller): which ones native draws could carry themselves */
+void nat_diag_k(uint32_t slot, uint32_t nreg, int quien)
+{
+    static int on_ = -1; static uint32_t k_[64], c_[64]; static unsigned long long t_; unsigned i; uint32_t fa_, kk;
+    extern const uint32_t xb_cov_dir[];
+    if (on_ < 0) on_ = getenv("B3_DIAGK") != 0;
+    if (!on_ || U32(0x567534u, 0) != 0x567560u) return;
+    fa_ = xb_fn_actual == 4406u ? nat_cov_ll : xb_fn_actual;
+    kk = (slot & 0xFFu) << 24 | (nreg & 0x3Fu) << 18 | ((uint32_t)quien & 3u) << 16 | (fa_ & 0xFFFFu);
+    for (i = 0; i < 64; i++) { if (c_[i] && k_[i] == kk) { c_[i]++; break; } if (!c_[i]) { k_[i] = kk; c_[i] = 1; break; } }
+    {   unsigned long long a = nat_reloj_lento(); if (a - t_ > 10000000ull) { char b[1800]; int o = 0, j, m; t_ = a;
+        for (j = 0; j < 30 && o < 1700; j++) { int best = -1; for (m = 0; m < 64; m++) if (c_[m] && (best < 0 || c_[m] > c_[best])) best = m; if (best < 0) break;
+            fa_ = k_[best] & 0xFFFFu; o += snprintf(b + o, sizeof b - o, " c%u/%u/w%u@%X:%u", k_[best] >> 24, (k_[best] >> 18) & 0x3Fu, (k_[best] >> 16) & 3u, fa_ < 8800u && xb_cov_dir[fa_] ? xb_cov_dir[fa_] : 0xC0000000u | fa_, c_[best]); c_[best] = 0; }
+        boot_log("DIAGK/10s (constante/registros/escritor@llamador:subidas):%s", b); memset(c_, 0, sizeof c_); } }
+}
+/* (11-dic) CONSTANTS RESTRUCTURE, repeated objects (fn_0003AA50): each copy uploaded its 4-register matrix c112 into the command stream
+ * (fn_0034FC90: 19 words, ~90-140 copies a frame) and then queued its native draw, which carries the matrix itself (r->m): the
+ * translation thread decoded uploads nothing used. Now the upload only goes into D3D's own copy of the constants (0x360198) and is
+ * written to the stream only if the copy falls back to the game's draw, and once when the object loop ends (the last matrix: the
+ * translation thread's constants end as the game left them). constantes_obj_off.on or B3_SIN_K_DIFERIDA=1: as before */
+extern void fn_0034FC90(void);
+static int nat_kd_on = -1, nat_kd_pend; static uint32_t nat_kd_reg; static unsigned long nat_kd_n, nat_kd_e;
+int nat_k_diferida(uint32_t reg, uint32_t datos)
+{
+    uint32_t i;
+    {   static unsigned long long t_; unsigned long long a_ = nat_reloj_lento();
+        if (nat_kd_on < 0 || a_ - t_ > 2000000ull) { SceIoStat st_; int o_ = nat_kd_on; t_ = a_; nat_kd_on = !getenv("B3_SIN_K_DIFERIDA") && sceIoGetstat("ux0:data/burnout3/constantes_obj_off.on", &st_) < 0; if (o_ != nat_kd_on) boot_log("NATIVO: constantes de las copias diferidas %s", nat_kd_on ? "SÍ" : "no"); } }
+    if (!nat_kd_on || !nativo_obj_on() || nat_vb_paso != 20u || reg >= 189u) return 0;
+    for (i = 0; i < 16; i++) U32(0x00360198u + reg * 16u, i * 4u) = U32(datos, i * 4u);      /* D3D's copy, as fn_0034FC90 keeps it */
+    nat_m_reg = reg; nat_m_act = datos;      /* as the hook in fn_0034FC90 */
+    nat_kd_pend = 1; nat_kd_reg = reg; nat_kd_n++;
+    return 1;
+}
+void nat_k_emitir(void)      /* the deferred upload into the stream (before the game's own draw, and at the end of the loop) */
+{
+    if (!nat_kd_pend) return;
+    nat_kd_pend = 0; nat_kd_e++;
+    ((uint32_t (*)(uint32_t, uint32_t))fn_0034FC90)(nat_kd_reg, 0x00360198u + nat_kd_reg * 16u);
+    {   static unsigned long long t_; unsigned long long a_ = nat_reloj_lento();
+        if (a_ - t_ > 10000000ull) { t_ = a_; boot_log("NATIVO/10s: matrices de copias diferidas %lu, escritas al flujo %lu", nat_kd_n, nat_kd_e); nat_kd_n = nat_kd_e = 0; } }
+}
 /* objetos repetidos (fn_0003AA50): una copia de un objeto con su matriz mundo·cámara ya subida a c112 (nat_m_act, en la pila de 3AA50).
  * El color de la copia (constante de píxel 2 → C0 de la etapa 0, 34ED40) y la niebla (c116.z) los lee el hilo de la GPU de sus registros. */
 int nativo_inst(uint32_t nidx, uint32_t idx)
 {
     uint32_t n, tx;
     fn_001D7400();
+    { extern unsigned nat_dg_inst[4]; nat_dg_inst[0]++; }
     if (nat_vs_hash() != 0x18159644u) return 0;      /* el sombreador de las copias replica 18159644 */
+    { extern unsigned nat_dg_inst[4]; nat_dg_inst[1]++; }
     n = nat_escritos; tx = U32(0x75DF30u, 0);
     nat_reg_t *r = &nat_regs[n % NAT_N];
     r->tipo = NAT_INST;
@@ -538,6 +752,22 @@ void nat_censo(uint32_t fuente, uint32_t n)
 #endif
 }
 
+
+unsigned nat_dg_inst[4];
+/* (11-dic) DIAG B3_DIAGRW=1: draws through RW 1D80D0 in a race, by caller, vertex program, constant register of the matrix and stride; origin 1 = the 3AA50 hook */
+void nat_diag_rw(int o)
+{
+    static int on_ = -1; static uint32_t k_[48][3], c_[48]; static unsigned long long t_; unsigned i; uint32_t h, fa_, cv_;
+    extern const uint32_t xb_cov_dir[];
+    if (on_ < 0) on_ = getenv("B3_DIAGRW") != 0;
+    if (!on_ || U32(0x567534u, 0) != 0x567560u) return;
+    h = nat_vs_hash(); fa_ = xb_fn_actual == 4406u ? nat_cov_ll : xb_fn_actual; cv_ = fa_ < 8800u && xb_cov_dir[fa_] ? xb_cov_dir[fa_] : 0xC0000000u | fa_;
+    {   uint32_t a = h, b = ((uint32_t)o << 31) | ((nat_m_reg & 0xFFu) << 23) | ((nat_vb_paso & 0xFFu) << 15);
+        for (i = 0; i < 48; i++) { if (c_[i] && k_[i][0] == a && k_[i][1] == b && k_[i][2] == cv_) { c_[i]++; break; } if (!c_[i]) { k_[i][0] = a; k_[i][1] = b; k_[i][2] = cv_; c_[i] = 1; break; } } }
+    {   unsigned long long a = nat_reloj_lento(); if (a - t_ > 10000000ull) { char b_[1600]; int o_ = 0; t_ = a;
+        for (i = 0; i < 48 && c_[i] && o_ < 1500; i++) o_ += snprintf(b_ + o_, sizeof b_ - o_, " %s%08X@%X/c%u/p%u:%u", (k_[i][1] >> 31) ? "AA50:" : "", k_[i][0], k_[i][2], (k_[i][1] >> 23) & 0xFFu, (k_[i][1] >> 15) & 0xFFu, c_[i]);
+        { extern unsigned nat_dg_inst[4]; boot_log("DIAGRW/10s inst: called %u hash ok %u executed %u%s", nat_dg_inst[0], nat_dg_inst[1], nat_dg_inst[2], b_); nat_dg_inst[0] = nat_dg_inst[1] = nat_dg_inst[2] = 0; } memset(c_, 0, sizeof c_); } }
+}
 /* SONDA con marcador (diag.on, solo en carrera, 3 por etiqueta): deja un registro NAT_SONDA en el flujo; el hilo de la GPU registra el
  * dibujo siguiente tal como lo ve la NV2A (programa, formatos de atributos, combinadores, texturas). Del lado del juego se registra
  * el búfer de vértices, los primeros vértices, los sombreadores de RW y la matriz subida (c112). */
@@ -572,8 +802,13 @@ volatile uint32_t nat_verif_pend;
 static int nat_2d_v = -1;
 static int nativo_2d_on(void)
 {
-#ifdef __vita__
-    if (nat_2d_v < 0) { SceIoStat st; nat_2d_v = sceIoGetstat("ux0:data/burnout3/nativo_2d.on", &st) >= 0; if (nat_2d_v) boot_log("NATIVO: cuadros sueltos (DrawVerticesUP 2D) con el renderizador propio"); }
+#if defined(__vita__) || defined(B3_R36S)      /* R36S: file switch too (nativo_2d.on) */
+#ifdef B3_R36S      /* (10-dic) on by default on the R36S (HUD, menus checked): nativo_2d.off turns it off */
+    if (nat_2d_v < 0) { SceIoStat st; nat_2d_v = sceIoGetstat("ux0:data/burnout3/nativo_2d.off", &st) < 0;
+#else
+    if (nat_2d_v < 0) { SceIoStat st; nat_2d_v = sceIoGetstat("ux0:data/burnout3/nativo_2d.on", &st) >= 0;
+#endif
+        if (nat_2d_v) boot_log("NATIVO: cuadros sueltos (DrawVerticesUP 2D) con el renderizador propio"); }
     return nat_2d_v && !nat_emular(3);
 #else
     return 0;
@@ -584,7 +819,7 @@ static int nativo_2d_on(void)
 void nat_censo_emu(int f, uint32_t h, uint32_t n, uint32_t paso)
 {
     static uint32_t ch_[4][24], cc_[4][24], cd_[4][24], cn_[4][24], cw_[4][24]; static int nn_[4]; static unsigned long long t_[4]; int q_;
-    extern const uint32_t xb_cov_dir[]; uint32_t fa_ = xb_fn_actual == 4406u ? nat_cov_ll : xb_fn_actual, cv_ = fa_ < 8800u ? xb_cov_dir[fa_] : fa_;      /* 4406 = 1D80D0 (RW): el llamador real lo guarda él */
+    extern const uint32_t xb_cov_dir[]; uint32_t fa_ = xb_fn_actual == 4406u ? nat_cov_ll : xb_fn_actual, cv_ = fa_ < 8800u && xb_cov_dir[fa_] ? xb_cov_dir[fa_] : 0xC0000000u | fa_;      /* not in the table: the raw XB_COV number (grep XB_COV(n)) */      /* 4406 = 1D80D0 (RW): el llamador real lo guarda él */
     if (f < 0 || f > 3) return;
     for (q_ = 0; q_ < nn_[f]; q_++) if (ch_[f][q_] == h && cc_[f][q_] == cv_) break;
     if (q_ == nn_[f] && nn_[f] < 24) { ch_[f][q_] = h; cc_[f][q_] = cv_; cd_[f][q_] = cn_[f][q_] = 0; nn_[f]++; }
@@ -716,6 +951,38 @@ void nat_tira_vaciar(void)
         r->tex_dato = r->tex_fmt = 0; r->mat_tipo = 15u; }
     nat_vb_pos = nat_tira_b0 + ((nv * 28u + 15u) & ~15u);
     __sync_synchronize(); nat_escritos = n_ + 1u; nat_marcador(n_);
+}
+
+/* (10-dic) R36S: skid marks drawn with DrawVertices (0x3502D0) from a vertex buffer (program 50538C96, position f3, stride 12; mostly
+ * the start-line burnouts). They went through the emulation: up to ~15,700 draws per 10 s at race start. Copied here as 28-byte
+ * vertices (position x,y,z,1 at +0; colour and UV unused by the shader), strips turned into triangles, and drawn with the native
+ * skid-mark variant 15 (same shader as the strips of 3BC20). emular_tiras_dv.on: emulated (re-read every ~2 s). */
+int nativo_dv(uint32_t prim, uint32_t ini, uint32_t nv)
+{
+    static int v_ = 1; static unsigned long long t_; unsigned long long a_ = nat_reloj_lento();
+    uint32_t s0, i, n_, nt; uint8_t *o;
+    if (a_ - t_ > 2000000ull) { SceIoStat st; t_ = a_; v_ = sceIoGetstat("ux0:data/burnout3/emular_tiras_dv.on", &st) < 0; }
+    if (!v_ || !nativo_pista_on() || nat_vb_paso != 12u || nv < 3u || nv > 4096u || (prim != 5u && prim != 6u)) return 0;
+    if (nat_vs_hash() != 0x50538C96u) return 0;
+    s0 = U32(nat_vb_act, 4) & 0x0FFFFFFFu;
+    if (!s0 || s0 + (ini + nv) * 12u > 0x4000000u) return 0;
+    nt = prim == 6u ? 3u * (nv - 2u) : (nv / 3u) * 3u;
+    { uint32_t dev = U32(0x35FEE8u, 0); fn_003593E0(dev, U32(dev, 0x1C)); }      /* D3D flushes its pending state (shader, constants c96/c112-115, blend) before the marker */
+    if (nat_vb_pos + nt * 28u + 16u > NAT_VB_BYTES) nat_vb_pos = 0;
+    o = nat_vbuf + nat_vb_pos;
+    {   const uint8_t *src = (const uint8_t *)xb_ptr(s0 + ini * 12u); static const float uno = 1.f; uint32_t k;
+        for (i = 0; i < nt; i++) {
+            uint32_t tri = i / 3u, e = i % 3u, v;
+            if (prim == 6u) { uint32_t odd = tri & 1u; v = e == 0u ? tri : e == 1u ? (odd ? tri + 2u : tri + 1u) : (odd ? tri + 1u : tri + 2u); }      /* strip -> triangles, alternate order keeps the facing */
+            else v = i;
+            memcpy(o, src + v * 12u, 12); memcpy(o + 12, &uno, 4); for (k = 16; k < 28; k++) o[k] = 0; o += 28; } }
+    n_ = nat_escritos;
+    {   nat_reg_t *r = &nat_regs[n_ % NAT_N]; r->tipo = NAT_UP; r->vb = nat_vb_pos; r->nidx = nt; r->prim = 5u; r->paso = 28u; r->idx = 0;
+        r->tex_dato = r->tex_fmt = 0; r->mat_tipo = 15u; }
+    nat_vb_pos += (nt * 28u + 15u) & ~15u;
+    __sync_synchronize(); nat_escritos = n_ + 1u; nat_marcador(n_);
+    {   static unsigned nd_; static unsigned long long td_; nd_++; if (a_ - td_ > 10000000ull) { td_ = a_; boot_log("NATIVO/10s: marcas de derrape por DrawVertices dibujos=%u", nd_); nd_ = 0; } }
+    return 1;
 }
 
 int nativo_up(uint32_t prim, uint32_t n, uint32_t datos, uint32_t paso)

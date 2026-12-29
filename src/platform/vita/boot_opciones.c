@@ -24,6 +24,9 @@ static void cargar(void)
     { SceIoStat st; if (sceIoGetstat("ux0:data/burnout3/race_clock.on", &st) >= 0) op.race_clock = 1; }      /* compatibilidad: el fichero vacío sigue funcionando */
 #else
     { FILE *f = fopen("config.ini", "rb"); if (f) { n = (int)fread(buf, 1, sizeof buf - 1, f); fclose(f); } }
+#ifdef B3_R36S
+    { FILE *f = fopen("race_clock.off", "rb"); if (f) fclose(f); else op.race_clock = 1; }      /* R36S: races follow the real clock by default (below 60 fps they ran in slow motion); gamedata/race_clock.off turns it off */
+#endif
 #endif
     if (n < 0) n = 0;
     buf[n] = 0;

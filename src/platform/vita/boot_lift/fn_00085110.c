@@ -1,6 +1,8 @@
+/* NAME (en): GameplayOptions_Init */
 /* 0x00085110 — elevado automáticamente de 357 bytes de x86 (tools/decomp/lift.py). Sin nombres ni estructuras: a nivel de registro. */
 #include "decomp/decomp.h"
 #include "decomp/lift.h"
+extern void fn_000F10B0(void);
 extern void fn_00063870(void);
 extern void fn_000B98C0(void);
 extern void fn_000C95E0(void);
@@ -134,6 +136,9 @@ L_85133: ;
     /* 851BD: mov esi, 0x550e8c */
     esi = 0x550E8Cu;
     /* 851C2: call 0xef570 */
+#ifdef B3_R36S
+    { extern int r36s_graficos; extern uint32_t r36s_graficos_filas(uint32_t); if (r36s_graficos) P_U32(esp, 0) = r36s_graficos_filas(eax - 4u); }      /* (11-dic) GRAPHICS rows (EAX = page + 4; the pushed rows address) */
+#endif
     xb_pila_sp = esp - 16;
     eax = ((lfs_uint32_t_u_u_f_u)fn_000EF570)(eax, esi, xm1.f[0], P_U32(esp, 0));
     esp += 4;
@@ -205,12 +210,19 @@ L_851F2: ;
     eax = ((uint32_t (*)(uint32_t, uint32_t, uint32_t, float))fn_000EFA00)(P_U32(esp, 0), P_U32(esp, 4), P_U32(esp, 8), xm5.f[0]);
     esp += 12;
 L_85227: ;
+#ifdef B3_R36S
+    {   extern int r36s_graficos; extern unsigned r36s_graficos_valor(unsigned);      /* (11-dic) GRAPHICS: the rows' values */
+        if (r36s_graficos) { unsigned f_; for (f_ = 0; f_ < 7u; f_++) { xb_pila_sp = esp - 20; ((uint32_t (*)(uint32_t, uint32_t, uint32_t))fn_000F10B0)(f_, 0x550E8Cu, r36s_graficos_valor(f_)); } } }
+#endif
     /* 85227: mov eax, dword ptr [0x4d56ec] */
     eax = U32(0x004D56ECu, 0);
     /* 8522C: mov ecx, dword ptr [eax + 0xc] */
     ecx = U32((eax + 0xCu), 0);
     /* 8522F: mov edx, dword ptr [ecx + 0x25f4] */
     edx = U32((ecx + 0x25F4u), 0);
+#ifdef B3_R36S
+    { extern int r36s_graficos; if (r36s_graficos) edx = U32((ecx + 4u * 145u), 0); }      /* (11-dic) GRAPHICS: the page title */
+#endif
     /* 85235: push edx */
     { uint32_t lf_v = edx; esp -= 4; P_U32(esp, 0) = lf_v; }
     /* 85236: mov eax, 0xe */

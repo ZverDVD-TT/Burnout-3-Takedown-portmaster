@@ -1,3 +1,4 @@
+/* NAME (en): GameplayOptions_HandleInput */
 /* 0x00085280 — elevado automáticamente de 466 bytes de x86 (tools/decomp/lift.py). Sin nombres ni estructuras: a nivel de registro. */
 #include "decomp/decomp.h"
 #include "decomp/lift.h"
@@ -232,6 +233,10 @@ L_853C6: ;
     /* 853E6: ret  */
     goto Lret;
 L_853E7: ;
+#ifdef B3_R36S
+    {   extern int r36s_graficos; extern unsigned r36s_graficos_paso(unsigned);      /* (11-dic) GRAPHICS: a step of the row's value, not the profile's switches */
+        if (r36s_graficos) { unsigned f_ = U16((ecx + 0x4u), 0); xb_pila_sp = esp - 20; ((uint32_t (*)(uint32_t, uint32_t, uint32_t))fn_000F10B0)(f_, 0x550E8Cu, r36s_graficos_paso(f_)); goto L_8542D; } }
+#endif
     /* 853E7: movzx eax, word ptr [ecx + 4] */
     eax = U16((ecx + 0x4u), 0);
     /* 853EB: sub eax, 0 */

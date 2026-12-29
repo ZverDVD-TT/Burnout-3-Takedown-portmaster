@@ -1,0 +1,1 @@
+cd /mnt/c/Users/Manuel/projects/Burnout-3-Takedown-portmaster && python3 tools/r36s/build.py --sin-generar --salida ~/bo3vita-r36s/build -j 16 > /tmp/b.log 2>&1; grep -i " error\|error:" -A4 /tmp/b.log | head -20; tail -1 /tmp/b.log; grep -q "^ok:" /tmp/b.log && cp ~/bo3vita-r36s/build/burnout3.aarch64 /mnt/c/Users/Manuel/b3decomp-staging/burnout3.aarch64.new

@@ -496,13 +496,23 @@ static void blit_relleno(GLuint tex)
  * (each 1/60 s) = 30 FPS effective. This is used for Crash Mode gameplay,
  * but also for other half-rate scenarios (replay cameras, etc.).
  * We detect the ACTIVE half-rate flag (0x2E1EE) to match the game's own mechanism,
- * not the menu mode variables which only indicate cutscenes/menus. */
+ * not the menu mode variables which only indicate cutscenes/menus.
+ * Game object (CB3Game) is at 0x4A7560; half-rate flags are at offsets 0x2E1ED/0x2E1EE. */
 static int vgl_es_half_rate(void)
 {
-    /* 0x2E1EE = active half-rate flag (1 = half-rate active, 0 = normal 60 FPS) */
-    volatile uint8_t *half_rate_ptr = (volatile uint8_t *)xb_ptr(0x002E1EEu);
-    if (!half_rate_ptr) return 0;
-    return *half_rate_ptr != 0;
+    /* 0x4D574E = 0x4A7560 + 0x2E1EE = active half-rate flag (1 = half-rate active, 0 = normal 60 FPS) */
+    volatile uint8_t *half_rate_ptr = (volatile uint8_t *)xb_ptr(0x004D574Eu);
+    /* Validate pointer: must be within game's 64 MB RAM (xb_base to xb_base + 0x4000000) */
+    extern uintptr_t xb_base;
+    if (!half_rate_ptr || (uintptr_t)half_rate_ptr < xb_base || (uintptr_t)half_rate_ptr >= xb_base + 0x4000000) return 0;
+    static int last_val = -1;
+    uint8_t val = __atomic_load_n(half_rate_ptr, __ATOMIC_ACQUIRE);
+    if (val != last_val) {
+        extern void boot_log(const char *, ...);
+        boot_log("HALF_RATE: 0x4D574E = %d (ptr=%p)", val, half_rate_ptr);
+        last_val = val;
+    }
+    return val != 0;
 }
 
 /* (11-dic) FPS lock (Settings > Controllers row 1: 30, 60, 90 or 120; controles.txt fps_lock; B3_FPS_TOPE). A lock at or above the

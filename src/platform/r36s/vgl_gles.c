@@ -14,6 +14,7 @@
 #include <ctype.h>
 #include <math.h>
 #include <time.h>
+#include "xespacio.h"      /* xb_ptr() for game memory access */
 extern void boot_log(const char *, ...);
 extern void r36s_eventos(void);          /* r36s_plat.c: pad and quit events */
 extern int r36s_sdl_iniciar(void);
@@ -484,11 +485,27 @@ static void blit_relleno(GLuint tex)
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     glUseProgram(blit_prog);
 }
+
+/* ---------------------------------------------------------------- Crash Mode detection
+ * Game mode 6 (with sub-modes 3-5) = Crash Mode (uses crash.awd sound bank, per fn_0013FD00.c).
+ * We read the game mode from memory: the game's modo_juego() reads from 0x004D5730+0x1B8
+ * and calls a virtual method. For a simpler check, we read the 'modo' value at 0x4D4604
+ * which is 6 for Crash Mode (race is 0x17). */
+static int vgl_es_crash_mode(void)
+{
+    /* modo at 0x4D4604: 6 = Crash Mode, 0x17 = Race */
+    volatile uint32_t *modo_ptr = (volatile uint32_t *)xb_ptr(0x004D4604u);
+    if (!modo_ptr) return 0;
+    uint32_t modo = *modo_ptr;
+    return modo == 6u;
+}
+
 /* (11-dic) FPS lock (Settings > Controllers row 1: 30, 60, 90 or 120; controles.txt fps_lock; B3_FPS_TOPE). A lock at or above the
  * screen's refresh does nothing (vsync holds it there; the game itself makes at most 60 frames a second, its simulation steps 1/60 s).
  * Below it, the GL thread hands a finished frame on at most once every 1/lock s, on a steady schedule (restarted after a late frame):
  * pacing the frames' production, not the swap, whose time depends on the GPU work queued ahead of the copy to the screen (a wait before
- * the swap gave 22 fps for a 30 lock) */
+ * the swap gave 22 fps for a 30 lock).
+ * In Crash Mode we force a hard 30 FPS lock regardless of user setting. */
 #ifndef TIMER_ABSTIME
 #define TIMER_ABSTIME 1
 #endif
@@ -496,6 +513,10 @@ static long long ts_ns(const struct timespec *t) { return (long long)t->tv_sec *
 void vgl_tope_antes(void)
 {
     extern int r36s_fps_tope_actual(void); static long long obj; int c = r36s_fps_tope_actual(), hz = pant_hz > 0 ? pant_hz : 60; long long t, p; struct timespec a, ts;
+    /* Crash Mode: force 30 FPS lock regardless of user setting */
+    if (vgl_es_crash_mode()) {
+        c = 30;
+    }
     if (c <= 0 || c >= hz) { obj = 0; return; }
     p = 1000000000LL / c; clock_gettime(CLOCK_MONOTONIC, &a); t = obj + p;
     if (!obj || t < ts_ns(&a)) { obj = ts_ns(&a); return; }

@@ -490,14 +490,20 @@ static void blit_relleno(GLuint tex)
  * Game mode 6 (with sub-modes 3-5) = Crash Mode (uses crash.awd sound bank, per fn_0013FD00.c).
  * We read the game mode from memory: the game's modo_juego() reads from 0x004D5730+0x1B8
  * and calls a virtual method. For a simpler check, we read the 'modo' value at 0x4D4604
- * which is 6 for Crash Mode (race is 0x17). */
+ * which is 6 for Crash Mode (race is 0x17), AND the sub-mode at 0x557E24 which is
+ * 3, 4, or 5 for Crash Mode (6 for Race, 1-2 for Road Rage, 0/4 for Single Event).
+ * After cutscenes, 0x4D4604 may change to 0x17 but sub-mode stays 3-5 in Crash Mode. */
 static int vgl_es_crash_mode(void)
 {
-    /* modo at 0x4D4604: 6 = Crash Mode, 0x17 = Race */
+    /* modo at 0x4D4604: 6 = Crash Mode, 0x17 = Race, 2 = loading, 0x18 = load request */
     volatile uint32_t *modo_ptr = (volatile uint32_t *)xb_ptr(0x004D4604u);
-    if (!modo_ptr) return 0;
+    /* sub-mode at 0x557E24: 3,4,5 = Crash Mode; 6 = Race; 1,2 = Road Rage; 0,4 = Single Event */
+    volatile uint32_t *submodo_ptr = (volatile uint32_t *)xb_ptr(0x00557E24u);
+    if (!modo_ptr || !submodo_ptr) return 0;
     uint32_t modo = *modo_ptr;
-    return modo == 6u;
+    uint32_t submodo = *submodo_ptr;
+    /* Crash Mode: main mode 6, or main mode changed but sub-mode still 3-5 */
+    return (modo == 6u) || (submodo >= 3u && submodo <= 5u);
 }
 
 /* (11-dic) FPS lock (Settings > Controllers row 1: 30, 60, 90 or 120; controles.txt fps_lock; B3_FPS_TOPE). A lock at or above the

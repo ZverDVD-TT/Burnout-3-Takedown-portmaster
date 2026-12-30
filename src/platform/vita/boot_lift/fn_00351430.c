@@ -244,20 +244,10 @@ Lret:
           extern void xk_stream_frame_handoff(void);
           xk_stream_frame_handoff();
       }
-      {   /* limitador de fotogramas (con flip_libre.on el flip no espera al vblank): 60 fps en carrera (estado 567560), 30 fps en menús, vídeos y pantallas 2D.
-           * Crash Mode forces 30 fps for correct physics timestep (1/30 s per frame).
-           * Game mode 6 at 0x4D4604 with sub-modes 3-5 at 0x557E24 = Crash Mode.
-           * After cutscenes, 0x4D4604 may become 0x17 but sub-mode stays 3-5. */
+      {   /* limitador de fotogramas (con flip_libre.on el flip no espera al vblank): 60 fps en carrera (estado 567560), 30 fps en menús, vídeos y pantallas 2D */
           extern int xk_flip_libre(void);
           if (xk_flip_libre()) {
-              static unsigned long long prox;
-              uint32_t hsm = U32(0x567534, 0);
-              uint32_t modo = U32(0x4D4604, 0);
-              uint32_t submodo = U32(0x557E24, 0);
-              int es_carrera = (hsm == 0x567560u);
-              int es_crash = (modo == 6u) || (submodo >= 3u && submodo <= 5u);
-              unsigned long long per = (es_carrera && !es_crash) ? 16667ull : 33333ull;
-              unsigned long long ah = sceKernelGetProcessTimeWide();
+              static unsigned long long prox; unsigned long long per = (U32(0x567534, 0) == 0x567560u) ? 16667ull : 33333ull, ah = sceKernelGetProcessTimeWide();
               if (!prox || prox + 4 * per < ah) prox = ah;
               while (ah + 1500ull < prox) { extern void xk_dormir_us(unsigned); xk_dormir_us(500); ah = sceKernelGetProcessTimeWide(); }
               while (ah < prox) ah = sceKernelGetProcessTimeWide();

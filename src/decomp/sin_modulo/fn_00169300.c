@@ -12,38 +12,15 @@ typedef void (*m1)(uint32_t self, uint32_t a);
 void fn_00169300(uint32_t o, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 {
     { extern uint32_t nat_dir; if (b >= 0x10000u && b < 0x4000000u) nat_dir = b; }      /* DIAG cámara (18-nov): director (modo en +0xA94) para CAMDIAG */
-
-    /* Crash Mode physics timestep fix: force 1/30s (30 FPS) in Crash Mode.
-     * Game mode 6 at 0x4D4604 with sub-modes 3-5 at 0x557E24 = Crash Mode.
-     * After cutscenes, main mode becomes 0x17 but sub-mode stays 3-5. */
-    static int last_crash = -1;
-    uint32_t modo = U32(0x4D4604, 0);
-    uint32_t submodo = U32(0x557E24, 0);
-    int es_crash = (modo == 6u) || (submodo >= 3u && submodo <= 5u);
-    if (es_crash != last_crash) {
-        extern void boot_log(const char *, ...);
-        boot_log("PHYSICS_DT: modo=%X submodo=%X es_crash=%d -> dt=%s",
-            modo, submodo, es_crash, es_crash ? "1/30 (30FPS)" : "1/60 (60FPS)");
-        last_crash = es_crash;
-    }
-
     switch (a) {
     case 0:
         U8(b, 0x408) = 0x0C;
-        /* Crash Mode: don't reset to 1/60 */
-        if (!es_crash) {
-            F32(o, 0x1C) = F32(0x003B1A80, 0);
-        }
+        F32(o, 0x1C) = F32(0x003B1A80, 0);
         return;
     case 3:
         fn_001696D0(b, 0, o);
         return;
     case 4:
-        /* Crash Mode: force 30 FPS physics timestep (1/30s) */
-        if (es_crash) {
-            F32(o, 0x1C) = F32(0x003A6D84, 0);
-            return;
-        }
         if ((U32(b, 0xC20) & 0x400) == 0 && U32(b, 0xA94) == 0x12 && F32(o, 0x1C) == F32(0x003B1A80, 0)) {
             F32(o, 0x1C) = F32(0x003A6D84, 0);
             return;

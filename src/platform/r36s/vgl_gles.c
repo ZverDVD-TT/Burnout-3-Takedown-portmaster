@@ -14,6 +14,7 @@
 #include <ctype.h>
 #include <math.h>
 #include <time.h>
+#include "xespacio.h"      /* xb_ptr() for game memory access */
 extern void boot_log(const char *, ...);
 extern void r36s_eventos(void);          /* r36s_plat.c: pad and quit events */
 extern int r36s_sdl_iniciar(void);
@@ -489,6 +490,38 @@ static void blit_relleno(GLuint tex)
  * Below it, the GL thread hands a finished frame on at most once every 1/lock s, on a steady schedule (restarted after a late frame):
  * pacing the frames' production, not the swap, whose time depends on the GPU work queued ahead of the copy to the screen (a wait before
  * the swap gave 22 fps for a 30 lock) */
+/* ---------------------------------------------------------------- Half-rate detection
+ * The game's own half-rate mechanism uses flag 0x2E1EE (active) / 0x2E1ED (request).
+ * When 0x2E1EE != 0, the game runs at half-rate: 2 simulation ticks per frame
+ * (each 1/60 s) = 30 FPS effective. This is used for Crash Mode gameplay,
+ * but also for other half-rate scenarios (replay cameras, etc.).
+ * We detect the ACTIVE half-rate flag (0x2E1EE) to match the game's own mechanism,
+ * not the menu mode variables which only indicate cutscenes/menus.
+ * Game object (CB3Game) is at 0x4A7560; half-rate flags are at offsets 0x2E1ED/0x2E1EE. */
+static int vgl_es_half_rate(void)
+{
+    /* 0x4D574E = 0x4A7560 + 0x2E1EE = active half-rate flag (1 = half-rate active, 0 = normal 60 FPS) */
+    volatile uint8_t *half_rate_ptr = (volatile uint8_t *)xb_ptr(0x004D574Eu);
+    /* Validate pointer: must be within game's 64 MB RAM (xb_base to xb_base + 0x4000000) */
+    extern uintptr_t xb_base;
+    if (!half_rate_ptr || (uintptr_t)half_rate_ptr < xb_base || (uintptr_t)half_rate_ptr >= xb_base + 0x4000000) return 0;
+    static int last_val = -1;
+    uint8_t val = __atomic_load_n(half_rate_ptr, __ATOMIC_ACQUIRE);
+    if (val != last_val) {
+        extern void boot_log(const char *, ...);
+        boot_log("HALF_RATE: 0x4D574E = %d (ptr=%p)", val, half_rate_ptr);
+        last_val = val;
+    }
+    return val != 0;
+}
+
+/* (11-dic) FPS lock (Settings > Controllers row 1: 30, 60, 90 or 120; controles.txt fps_lock; B3_FPS_TOPE). A lock at or above the
+ * screen's refresh does nothing (vsync holds it there; the game itself makes at most 60 frames a second, its simulation steps 1/60 s).
+ * Below it, the GL thread hands a finished frame on at most once every 1/lock s, on a steady schedule (restarted after a late frame):
+ * pacing the frames' production, not the swap, whose time depends on the GPU work queued ahead of the copy to the screen (a wait before
+ * the swap gave 22 fps for a 30 lock).
+ * In half-rate mode (Crash Mode gameplay, replay cameras, etc.) we force 30 FPS
+ * to match the game's own half-rate mechanism (2 ticks/frame = 30 FPS effective). */
 #ifndef TIMER_ABSTIME
 #define TIMER_ABSTIME 1
 #endif
@@ -496,6 +529,10 @@ static long long ts_ns(const struct timespec *t) { return (long long)t->tv_sec *
 void vgl_tope_antes(void)
 {
     extern int r36s_fps_tope_actual(void); static long long obj; int c = r36s_fps_tope_actual(), hz = pant_hz > 0 ? pant_hz : 60; long long t, p; struct timespec a, ts;
+    /* Half-rate mode (Crash Mode gameplay, replays, etc.): force 30 FPS to match game's half-rate mechanism (2 ticks/frame = 30 FPS) */
+    if (vgl_es_half_rate()) {
+        c = 30;
+    }
     if (c <= 0 || c >= hz) { obj = 0; return; }
     p = 1000000000LL / c; clock_gettime(CLOCK_MONOTONIC, &a); t = obj + p;
     if (!obj || t < ts_ns(&a)) { obj = ts_ns(&a); return; }

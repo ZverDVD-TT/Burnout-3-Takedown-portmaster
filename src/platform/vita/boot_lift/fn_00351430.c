@@ -244,20 +244,21 @@ Lret:
           extern void xk_stream_frame_handoff(void);
           xk_stream_frame_handoff();
       }
-#ifndef B3_R36S
-       {   /* limitador de fotogramas (con flip_libre.on el flip no espera al vblank): 60 fps en carrera (estado 567560), 30 fps en menús, vídeos y pantallas 2D
-            * En half-rate (cámaras de choque, takedowns, Crash Mode): el juego presenta a 30 fps con 2 pasos de simulación por frame.
-            * El limitador debe usar 30 fps (33333 µs) cuando half-rate está activo (0x4D574E != 0), si no el bucle corre a 60 fps × 2 pasos = 2× velocidad.
-            * En R36S (B3_R36S): el hilo de GL (vgl_tope_antes) hace el paceo; aquí NO paceamos para evitar doble paceo y carrera en 0x4D574E. */
-           extern int xk_flip_libre(void);
-           if (xk_flip_libre()) {
-               static unsigned long long prox; unsigned long long per = (U32(0x567534, 0) == 0x567560u) ? 16667ull : 33333ull, ah = sceKernelGetProcessTimeWide();
-               if (!prox || prox + 4 * per < ah) prox = ah;
-               while (ah + 1500ull < prox) { extern void xk_dormir_us(unsigned); xk_dormir_us(500); ah = sceKernelGetProcessTimeWide(); }
-               while (ah < prox) ah = sceKernelGetProcessTimeWide();
-               prox += per;
-           }
-       }
+#if !defined(B3_R36S)
+      {   /* limitador de fotogramas (con flip_libre.on el flip no espera al vblank): 60 fps en carrera (estado 567560), 30 fps en menús, vídeos y pantallas 2D.\n            * Half-rate (crash/takedown/aftertouch): флаг в D_004D5730+0x2E1EE → 30 fps (33333 мкс) */
+          extern int xk_flip_libre(void);
+          if (xk_flip_libre()) {
+              static unsigned long long prox;
+              unsigned long long ah = sceKernelGetProcessTimeWide();
+              /* half-rate flag: CB3Game+0x2E1EE (Xbox: D_004D5730+0x2E1EE) */
+              uint8_t half_rate = U8(0x4E361Eu, 0);
+              unsigned long long per = half_rate ? 33333ull : ((U32(0x567534, 0) == 0x567560u) ? 16667ull : 33333ull);
+              if (!prox || prox + 4 * per < ah) prox = ah;
+              while (ah + 1500ull < prox) { extern void xk_dormir_us(unsigned); xk_dormir_us(500); ah = sceKernelGetProcessTimeWide(); }
+              while (ah < prox) ah = sceKernelGetProcessTimeWide();
+              prox += per;
+          }
+      }
 #endif
       unsigned long long t2 = sceKernelGetProcessTimeWide();
       acum_swap += t1 - b3_t0; acum_cola += t2 - t1;

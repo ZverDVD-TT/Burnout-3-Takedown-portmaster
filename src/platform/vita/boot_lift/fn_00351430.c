@@ -245,13 +245,13 @@ Lret:
           xk_stream_frame_handoff();
       }
 #if !defined(B3_R36S)
-      {   /* limitador de fotogramas (con flip_libre.on el flip no espera al vblank): 60 fps en carrera (estado 567560), 30 fps en menús, vídeos y pantallas 2D.\n            * Half-rate (crash/takedown/aftertouch): флаг в D_004D5730+0x2E1EE → 30 fps (33333 мкс) */
+      {   /* limitador de fotogramas (con flip_libre.on el flip no espera al vblank): 60 fps en carrera (estado 567560), 30 fps en menús, vídeos y pantallas 2D. Half-rate (crash/takedown/aftertouch): flag at CB3Game+0x2E1EE = 0x4D574E → 30 fps (33333 us) */
           extern int xk_flip_libre(void);
           if (xk_flip_libre()) {
               static unsigned long long prox;
               unsigned long long ah = sceKernelGetProcessTimeWide();
               /* half-rate flag: CB3Game+0x2E1EE (Xbox: D_004D5730+0x2E1EE) */
-              uint8_t half_rate = U8(0x4E361Eu, 0);
+              uint8_t half_rate = U8(0x4D574Eu, 0);
               unsigned long long per = half_rate ? 33333ull : ((U32(0x567534, 0) == 0x567560u) ? 16667ull : 33333ull);
               if (!prox || prox + 4 * per < ah) prox = ah;
               while (ah + 1500ull < prox) { extern void xk_dormir_us(unsigned); xk_dormir_us(500); ah = sceKernelGetProcessTimeWide(); }

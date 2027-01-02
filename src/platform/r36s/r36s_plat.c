@@ -245,10 +245,10 @@ int sceKernelWaitSema(SceUID id, int n, unsigned *timeout) { (void)id; (void)n; 
  * stick clicks = L3/R3. Read by boot_shims_input.c (B3_R36S). */
 unsigned r36s_extras(void) { return pad_extra; }
 
-/* Half-rate flag (CB3Game+0x2E1EE, Xbox: D_004D5730+0x2E1EE): 1 = crash/takedown/aftertouch mode (30 fps, 2 ticks/frame) */
+/* Half-rate flag (CB3Game+0x2E1EE): CB3Game base = 0x4A7560, flag = 0x4A7560 + 0x2E1EE = 0x4D574E */
 extern uintptr_t xb_base;
 int r36s_half_rate_activo(void)
 {
     if (!xb_base) return 0;
-    return *(volatile uint8_t *)(xb_base + 0x4D5730 + 0x2E1EE);
+    return *(volatile uint8_t *)(xb_base + 0x4D574E);
 }

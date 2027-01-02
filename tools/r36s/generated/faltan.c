@@ -38,4 +38,3 @@ void fn_0036BC20(void) { xb_falta_ra = __builtin_return_address(0); xb_falta(0x0
 void fn_0036BC5C(void) { xb_falta_ra = __builtin_return_address(0); xb_falta(0x0036BC5Cu); }
 void fn_0036BC80(void) { xb_falta_ra = __builtin_return_address(0); xb_falta(0x0036BC80u); }
 void fn_3FDE939B(void) { xb_falta_ra = __builtin_return_address(0); xb_falta(0x3FDE939Bu); }
-void fn_00166230(void) { xb_falta_ra = __builtin_return_address(0); xb_falta(0x00166230u); }
